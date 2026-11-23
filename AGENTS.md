@@ -23,6 +23,7 @@
 - Use regular classes for Java DTOs and other data carrier types.
 - Keep reusable JWT operations in the static utility class `com.blank.imagecloud.utils.JwtUtil`. Pass the signer and configuration to its methods.
 - Use the owning module's service interface for cross-module calls and keep its persistence and cloud SDK details internal.
+- Rely on the shared authentication interceptor for endpoints that only require a valid login. Use `@AuthCheck` only for explicit platform-role requirements, such as VIP or ADMIN, and specify the required role. Omit default `@AuthCheck` and `@AuthCheck(PlatformRole.USER)` on endpoints without a role requirement to avoid redundant permission queries.
 - Prefer reusing existing methods that meet the requirement. Add a new method only when existing methods cannot reasonably fulfill the requested behavior.
 - Prefer Hutool BeanUtil.copyProperties for compatible bean assignments. Use CopyOptions.ignoreNullValue() for partial updates so omitted and null fields preserve existing values, and limit copies to the fields allowed by the operation. Handle type and timezone conversions explicitly. Set server-owned fields separately.
 - Reuse the JDK, browser APIs, and existing dependencies where they meet the requirement. Add a dependency when a concrete feature needs it. Verify compatibility with the project's Java and Spring Boot versions.

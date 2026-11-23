@@ -33,6 +33,14 @@ public class AdminImageAuditRequest {
             allowableValues = {"1", "2"}, requiredMode = Schema.RequiredMode.REQUIRED)
     private Integer auditStatus;
 
+    /** 提交者读取到的审核状态，作为条件更新的前置校验，避免多人同时审核时互相覆盖。 */
+    @NotNull
+    @Min(0)
+    @Max(2)
+    @Schema(description = "提交前读取到的审核状态，0 未审核，1 通过，2 不通过；与库中当前状态不一致时拒绝覆盖",
+            allowableValues = {"0", "1", "2"}, requiredMode = Schema.RequiredMode.REQUIRED)
+    private Integer expectedAuditStatus;
+
     /** 审核信息，不通过时必填，通过时忽略并清空历史信息。 */
     @Size(max = ImageConstant.AUDIT_MESSAGE_MAX_LENGTH)
     @Schema(description = "审核信息，审核不通过时必填，最多 1024 个字符；审核通过时忽略并清空历史信息",

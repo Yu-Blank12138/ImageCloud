@@ -16,8 +16,14 @@ public class LoginVo {
     @Schema(description = "访问令牌类型", example = "Bearer")
     private final String tokenType;
 
-    @Schema(description = "访问令牌有效期，单位为秒", example = "1800")
+    @Schema(description = "访问令牌有效期，单位为秒", example = "900")
     private final long expiresIn;
+
+    @Schema(description = "用于换取新访问令牌的刷新令牌")
+    private final String refreshToken;
+
+    @Schema(description = "刷新令牌有效期，单位为秒", example = "604800")
+    private final long refreshExpiresIn;
 
     @Schema(description = "当前登录用户的基础资料")
     private final LoginUserVo user;

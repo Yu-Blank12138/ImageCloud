@@ -8,8 +8,10 @@ import {
 import { isInvalidSessionError } from '../auth/api'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import AdminUserList from '../components/AdminUserList.vue'
+import PageHeader from '../components/PageHeader.vue'
 import UserTime from '../components/UserTime.vue'
 import { normalizeBusinessDate } from '../utils/time'
+import { useAutoDismiss } from '../utils/autoDismiss'
 
 import ProfileFieldsForm from '../components/ProfileFieldsForm.vue'
 import { profileDraft, profileChanges, validateProfile } from '../profile/fields'
@@ -31,6 +33,9 @@ const listError = ref('')
 const deleteError = ref('')
 const feedback = ref('')
 const listNotice = ref('')
+// 操作成功提示展示 2 秒后自动消失。
+useAutoDismiss(feedback)
+useAutoDismiss(listNotice)
 const deleteTarget = ref<DeletionTarget | null>(null)
 const pageQuery = ref({ page: 1, pageSize: 20 })
 const userPage = ref<AdminUserPage | null>(null)
@@ -434,15 +439,16 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="admin-users">
-    <header class="page-header">
-      <div>
-        <h1>用户管理</h1>
-        <p class="page-description">管理平台账号与访问权限</p>
-      </div>
-      <button class="primary create-user" type="button" :disabled="busy !== null" @click="startNewUser">
-        <span aria-hidden="true">＋</span> 新增用户
-      </button>
-    </header>
+    <PageHeader
+      title="用户管理" kicker="USER DIRECTORY" section="管理" watermark="录"
+      description="管理平台账号与访问权限"
+    >
+      <template #actions>
+        <button class="primary create-user" type="button" :disabled="busy !== null" @click="startNewUser">
+          <span aria-hidden="true">＋</span> 新增用户
+        </button>
+      </template>
+    </PageHeader>
 
     <div class="lookup-toolbar">
       <div class="lookup-row">
@@ -622,10 +628,7 @@ onBeforeUnmount(() => {
   padding: clamp(24px, 3.3vw, 48px);
 }
 
-.page-header, .details-header { display: flex; align-items: center; gap: 16px; }
-.page-header { justify-content: space-between; margin-bottom: 30px; }
-.page-header h1 { font-size: 1.65rem; letter-spacing: -0.04em; }
-.page-description { margin-top: 9px; font-size: 0.8rem; color: #879181; }
+.details-header { display: flex; align-items: center; gap: 16px; }
 .create-user { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 0.85rem; }
 .create-user span { font-size: 21px; font-weight: 400; }
 .lookup-toolbar { display: grid; gap: 18px; margin-bottom: 20px; }
@@ -635,9 +638,9 @@ onBeforeUnmount(() => {
 .lookup-row { display: flex; align-items: center; gap: 12px 32px; flex-wrap: wrap; }
 /* 平台角色筛选与用户 ID 查询并排展示。 */
 .role-filter { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.role-filter .role-label { color: #626f5e; font-weight: 500; font-size: 0.8rem; }
-.lookup-toolbar .role-filter label { display: inline-flex; align-items: center; gap: 6px; color: #3d4a3b; font-size: 0.85rem; font-weight: 400; }
-.lookup-toolbar .role-filter input { width: auto; margin: 0; accent-color: #193d31; }
+.role-filter .role-label { color: #5f6773; font-weight: 500; font-size: 0.8rem; }
+.lookup-toolbar .role-filter label { display: inline-flex; align-items: center; gap: 6px; color: #3a404b; font-size: 0.85rem; font-weight: 400; }
+.lookup-toolbar .role-filter input { width: auto; margin: 0; accent-color: #111318; }
 .lookup-toolbar .account-search {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 150px 150px auto;
@@ -646,7 +649,7 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 .account-search .field { display: grid; gap: 6px; min-width: 0; }
-.account-search .field label { color: #626f5e; font-weight: 500; font-size: 0.8rem; }
+.account-search .field label { color: #5f6773; font-weight: 500; font-size: 0.8rem; }
 .account-search .field input { width: 100%; }
 .account-search .actions { display: flex; gap: 10px; }
 /* 窄屏下条件两列一组成行，按钮换到下一行仍保持整齐。 */
@@ -655,17 +658,17 @@ onBeforeUnmount(() => {
   .account-search .actions { grid-column: 1 / -1; }
 }
 .lookup-toolbar .lookup input { width: 150px; }
-.lookup-toolbar label { color: #626f5e; font-weight: 500; }
+.lookup-toolbar label { color: #5f6773; font-weight: 500; }
 .lookup-toolbar button { min-width: 76px; background: white; font-size: 0.85rem; }
 .lookup-toolbar .error { margin-top: 10px; }
-.search-summary { margin-bottom: 14px; color: #788572; font-size: 0.8rem; overflow-wrap: anywhere; }
+.search-summary { margin-bottom: 14px; color: #5f6773; font-size: 0.8rem; overflow-wrap: anywhere; }
 /* 用户详情与编辑使用屏幕居中的独立卡片，替代原先贴右侧的抽屉。 */
-.user-drawer { position: fixed; inset: 0; margin: auto; width: min(calc(100% - 32px), 560px); height: auto; max-height: min(88svh, 920px); max-width: 100%; overflow: auto; overscroll-behavior: contain; padding: 0; border: 0; border-radius: 18px; background: #fff; color: #182925; box-shadow: 0 30px 80px #1829252e; }
-.user-drawer::backdrop { background: #18292559; backdrop-filter: blur(2px); }
+.user-drawer { position: fixed; inset: 0; margin: auto; width: min(calc(100% - 32px), 560px); height: auto; max-height: min(88svh, 920px); max-width: 100%; overflow: auto; overscroll-behavior: contain; padding: 0; border: 0; border-radius: 18px; background: #fff; color: #111318; box-shadow: 0 30px 80px #11131833; }
+.user-drawer::backdrop { background: #11131866; backdrop-filter: blur(2px); }
 .user-drawer .details { position: relative; padding: 36px 32px; }
-.user-drawer .details-header { padding-bottom: 24px; border-bottom: 1px solid #e5e9e0; margin-right: 30px; }
-.close-drawer { position: absolute; top: 26px; right: 20px; border: 0; font-size: 28px; background: transparent; color: #7b8875; }
-.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 22px; border-top: 1px solid #e5e9e0; }
+.user-drawer .details-header { padding-bottom: 24px; border-bottom: 1px solid #e3e6ec; margin-right: 30px; }
+.close-drawer { position: absolute; top: 26px; right: 20px; border: 0; font-size: 28px; background: transparent; color: #5f6773; }
+.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 22px; border-top: 1px solid #e3e6ec; }
 
 h1,
 h2,
@@ -684,7 +687,7 @@ h2 {
   gap: 16px;
   margin: 12px 0 0;
   padding-top: 24px;
-  border-top: 1px solid #e5e9e0;
+  border-top: 1px solid #e3e6ec;
 }
 
 .audit-times > div {
@@ -695,7 +698,7 @@ h2 {
 }
 
 .audit-times dt {
-  color: #788572;
+  color: #5f6773;
   font-size: 0.8rem;
 }
 
@@ -743,10 +746,10 @@ button {
   min-width: 0;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid #b9c2b9;
-  border-radius: 9px;
+  border: 1px solid #c9ced8;
+  border-radius: var(--control-radius);
   color: inherit;
-  background: #fdfdf9;
+  background: #ffffff;
   font: inherit;
 }
 
@@ -760,13 +763,14 @@ select {
 }
 
 :is(input, select, button, a):focus-visible {
-  outline: 2px solid #2e6154;
+  outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
 
 button {
   font-weight: 600;
   cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease, box-shadow .16s ease;
 }
 
 button:disabled {
@@ -776,13 +780,23 @@ button:disabled {
 
 .primary {
   justify-self: start;
-  color: #fffdf3;
-  border-color: #365c52;
-  background: #365c52;
+  color: #ffffff;
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .secondary {
-  color: #224c42;
+  color: var(--ink-soft);
+}
+
+.secondary:hover:not(:disabled) {
+  border-color: var(--ink);
+  color: var(--ink);
 }
 
 .avatar {
@@ -791,8 +805,8 @@ button:disabled {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  color: #224c42;
-  background: #e4eee5;
+  color: #2563eb;
+  background: #e8f0ff;
   font-weight: 700;
 }
 
@@ -805,7 +819,7 @@ button:disabled {
 }
 
 .hint {
-  color: #525f59;
+  color: #3a404b;
 }
 
 .error,
@@ -815,20 +829,17 @@ button:disabled {
 }
 
 .error {
-  color: #862a2b;
-  background: #fbeceb;
+  color: #b42318;
+  background: #fef3f2;
 }
 
 .feedback {
-  color: #224c42;
-  background: #e6eee6;
+  color: #067647;
+  background: #ecfdf3;
 }
 
 @media (max-width: 680px) {
   .admin-users { padding: 24px 18px; }
-  .page-header { gap: 12px; }
-  .page-header h1 { font-size: 1.4rem; }
-  .page-description { line-height: 1.6; }
   .lookup-toolbar form { width: 100%; }
   .lookup-toolbar input, .lookup-toolbar .lookup input { flex: 1; width: 140px; }
   .lookup-toolbar form { gap: 8px; }

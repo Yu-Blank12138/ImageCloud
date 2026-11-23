@@ -41,13 +41,13 @@ public class Image {
     private Long uploaderId;
 
     /**
-     * 图片展示名称，最多 16 个字符。
+     * 图片展示名称，最多 64 个字符，其中汉字最多 10 个。
      */
     @TableField("name")
     private String name;
 
     /**
-     * 图片说明，最多 128 个字符，未填写时为空。
+     * 图片说明，最多 256 个字符，未填写时为空。
      */
     @TableField("description")
     private String description;
@@ -70,6 +70,12 @@ public class Image {
      */
     @TableField("original_filename")
     private String originalFilename;
+
+    /**
+     * 图片来源地址，最多 512 个字符，仅管理员批量导入写入，普通上传保持为空。
+     */
+    @TableField("source_url")
+    private String sourceUrl;
 
     /**
      * 原图 COS 对象键，由服务端生成，上传成功后保持不变。
@@ -114,10 +120,10 @@ public class Image {
     private Integer vipOnly;
 
     /**
-     * Redis 点赞数量的落库快照，默认为零，允许存在同步延迟。
+     * 图片浏览量，默认为零，由后续浏览统计流程累计。
      */
-    @TableField("like_count")
-    private Integer likeCount;
+    @TableField("view_count")
+    private Integer viewCount;
 
     /**
      * 审核状态，0 表示未审核，1 表示审核通过，2 表示审核不通过，新图片默认为未审核。

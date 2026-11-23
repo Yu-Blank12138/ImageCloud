@@ -10,7 +10,7 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 | Java 后端 | Java 17、Spring Boot 3.5.16、Spring MVC、Maven Wrapper | 以模块化单体部署，提供 REST API 和 WebSocket 编辑状态推送。 |
 | 接口文档 | springdoc-openapi 2.10.0、Knife4j UI 4.5.0 | springdoc 生成 `/v3/api-docs` 的 OpenAPI 3.0 文档，Knife4j 在 `/doc.html` 展示文档。 |
 | 业务数据 | MySQL、MySQL Connector/J、MyBatis-Plus 3.5.18 的 Spring Boot 3 Starter | 保存账号、空间和成员、图片元数据及版本、编辑租约和图片操作记录。 |
-| 临时状态 | Spring Data Redis、Redis | 保存 JWT 撤销记录和 WebSocket 一次性连接票据。 |
+| 临时状态 | Spring Data Redis、Redis | 保存刷新令牌会话白名单、JWT 撤销记录和 WebSocket 一次性连接票据。 |
 | 图片文件 | 腾讯云 COS 公有读存储桶、数据万象（CI） | COS 保存原图与派生图，对象以长期地址访问。数据万象执行常规图片编辑和优化，并将结果写回 COS。 |
 
 后端版本以仓库根目录的 `pom.xml` 为准。Spring Boot 3.5.16 支持 Java 17，MyBatis-Plus 使用对应的 Spring Boot 3 Starter。Vue 前端采用 Vite 构建。参考 [Spring Boot 系统要求](https://docs.spring.io/spring-boot/3.5/system-requirements.html)、[MyBatis-Plus 安装文档](https://baomidou.com/en/getting-started/install/) 和 [Vue 官方快速开始](https://vuejs.org/guide/quick-start.html)。
@@ -23,6 +23,7 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 | 实现 Bearer API 认证 | `org.springframework.boot:spring-boot-starter-oauth2-resource-server` | 接入 Spring Security 的 Bearer JWT 认证链。由 Spring Boot 3.5.16 管理版本。 |
 | 实现编辑状态推送 | `org.springframework.boot:spring-boot-starter-websocket` | 使用 Spring MVC 的 WebSocket 支持，由 Spring Boot 3.5.16 管理版本。 |
 | 接入 COS 客户端 | `com.qcloud:cos_api:5.6.227` | 按官方快速入门声明 HTTPS 客户端单例，由 Spring 在容器关闭时调用 `shutdown()`。主配置通过占位变量读取密钥和地域，开发值填写在 `application-dev.yaml` 的 `imagecloud.cos` 下。对象读写、地址拼接与数据万象持久化处理后续通过该 SDK 实现。 |
+| 管理员批量抓取 Unsplash 图片 | `com.microsoft.playwright:playwright:1.65.1` | 驱动无头 Chromium 访问 Unsplash 搜索页与详情页。站点对普通 HTTP 请求启用 Anubis 校验，站内 JSON 接口不可用，因此只能解析浏览器渲染后的 DOM。首次运行需安装 Chromium，命令记录在 `pom.xml` 依赖注释中。 |
 
 引入 COS SDK 时，用 Java 17 和现有 Spring Boot 基线验证编译与依赖解析，并验证公有读桶上传、长期地址访问和数据万象持久化处理。核对桶所在地域和存储桶类型对数据万象的支持。参考 [Spring Boot Starter 列表](https://docs.spring.io/spring-boot/3.5/reference/using/build-systems.html)、[COS Java SDK 快速入门](https://intl.cloud.tencent.com/zh/document/product/436/10199)、[Java SDK 图片持久化处理](https://cloud.tencent.com/document/product/436/55377) 和 [腾讯云图片基础处理](https://cloud.tencent.com/document/product/460/47483)。
 
@@ -34,7 +35,7 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 
 本人主页与账户设置支持性别、个人简介、邮箱、手机号和出生年月，管理员仅在编辑已有账号时可修改这些字段。历史缺省或 null 回填后未改动的字段不提交，性别用 0 清除，文本用空字符串清除，年月按本地当前年月校验。公开用户主页使用 `/profile/:id`，本人主页提供按 ID 访问入口；公开接口响应在前端按字段白名单投影，不保留和渲染手机号。管理员图片管理位于 `/admin/images`，菜单和路由仅允许 ADMIN，验证服务重试保留该目标。
 
-登录后的页面共用顶部品牌与账号菜单、可收起的左侧导航和右侧内容区。所有用户默认进入 `/workspace` 我的图库，`/explore` 公共图库与 `/teams` 团队空间目前展示占位内容。图库搜索在功能接入前显示禁用状态。
+登录后的页面共用顶部品牌与账号菜单、可收起的左侧导航和右侧内容区。所有用户默认进入 `/workspace` 我的图库，该页与 `/teams` 团队空间仍展示占位内容。`/explore` 公共图库使用独立 `GalleryView`，通过 `POST /api/images/search` 查询已审核可见图片，允许所有已登录角色访问。该搜索接口不用于私有图库或团队空间授权，登录验证失败后的重试仍恢复公共图库目标。
 
 业务时间在接口中使用无时区的本地日期时间字符串，例如 `2026-11-19T15:30:00`。VIP 到期日期使用本地日期字符串 `YYYY-MM-DD`，到期当天仍然有效，次日起视为已到期；查询范围直接提交本地日期时间值。数据库连接通过 `connectionTimeZone=LOCAL` 和 `forceConnectionTimeZoneToSession=true` 跟随应用本地时区，使数据库默认时间与应用编辑时间一致。前端按本地日期时间展示和提交，前端使用 `normalizeBusinessDateTime` 独立校验日历、补齐省略的秒并保留小数，`businessTimeKey` 只用于等值比较，`localCurrentMonth` 提供出生年月上限。时间组件可见文本和属性均保留秒小数，不附加时区。JWT 签发、有效期及会话的令牌到期字段遵循协议时间戳语义。
 
@@ -65,21 +66,25 @@ flowchart LR
 
 | 业务模块 | 职责 |
 | --- | --- |
-| 账号认证 | 管理账号身份、JWT 签发和撤销，以及 WebSocket 连接票据。 |
+| 账号认证 | 管理账号身份、访问与刷新令牌的签发、续期、设备会话上限和撤销，以及 WebSocket 连接票据。 |
 | 空间与成员 | 管理个人空间、团队空间和成员角色，提供按空间校验权限的服务。 |
-| 图片管理 | 管理上传、查询、下载授权、图片元数据和版本发布。通过空间模块校验权限，通过图片处理模块调用云服务。 |
+| 图片管理 | 管理上传、查询、下载授权、图片元数据和版本发布，以及管理员从 Unsplash 批量导入图片。通过空间模块校验权限，通过图片处理模块调用云服务。 |
 | 图片处理 | 封装 COS 和数据万象 SDK。负责对象存取、地址拼接、处理规则转换和云端对象清理。 |
 | 编辑协作 | 管理图片编辑租约和 WebSocket 订阅。向图片管理模块提供保存所需的租约校验。 |
 
-Java 包按技术层组织。管理员用户接口放在 `AdminController`，类级路径为 `/api/admin`，方法级路径为 `/users`。图片相关接口统一放在 `ImageController`，类级路径为 `/api/images`：用户头像接口使用 `/avatars`，管理员图片管理接口使用 `/admin` 下的子路径。控制器放在 `controller` 包下，数据模型沿用现有 `models` 层级，`models.entity` 仅存放数据库表实体。服务接口放在 `service` 包下，实现类放在 `service.impl`，调用方依赖服务接口。请求 DTO 放在 `models.dto` 及其业务子包，返回 VO 放在 `models.vo` 及其业务子包，图片上传结果类 `ImageUploadVo`、`AdminImageUploadVo` 放在 `models.vo.image`，通用响应封装放在 `response` 包下。MyBatis 接口放在 `mapper` 及其子包下。包路径调整按用户明确指定执行，并保留用户手动移动的结果。
+Java 包按技术层组织。管理员用户接口放在 `AdminController`，类级路径为 `/api/admin`，方法级路径为 `/users`。图片相关接口统一放在 `ImageController`，类级路径为 `/api/images`：用户头像接口使用 `/avatars`，管理员图片管理接口使用 `/admin` 下的子路径。控制器放在 `controller` 包下，数据模型沿用现有 `models` 层级，`models.entity` 仅存放数据库表实体。服务接口放在 `service` 包下，实现类放在 `service.impl`，调用方依赖服务接口。请求 DTO 放在 `models.dto` 及其业务子包，返回 VO 放在 `models.vo` 及其业务子包，图片上传结果类 `ImageUploadVo`、`ImageUploadResultVo` 放在 `models.vo.image`，通用响应封装放在 `response` 包下。MyBatis 接口放在 `mapper` 及其子包下。包路径调整按用户明确指定执行，并保留用户手动移动的结果。
 
 跨模块共用的工具类放在 `common` 包，例如 `ResultUtil` 和 `ThrowUtils`。
 
 跨模块操作通过所属模块的服务接口完成。HTTP 控制器和 WebSocket 处理器负责接入与协议转换，业务模块负责权限和状态变更，图片处理模块集中管理云端交互。
 
-图片处理模块内部通过 `utils.CosUtils.uploadImage(MultipartFile, String)` 上传图片，第二个参数为存储前缀，例如 `avatars/`、`images/` 或 `spaces/{spaceId}/`。方法校验原始文件名后缀白名单 `jpg、jpeg、png、webp、gif、bmp、tif、tiff`，统一后缀大小写，在前缀下生成 `yyyyMMdd_uuid.后缀` 对象键，日期使用服务器本地日期，图片大小上限为 20MB。底层 `uploadFile` 为私有方法，复用 COS 客户端并关闭上传流。上传请求设置 `Pic-Operations.is_pic_info=1`，并添加持久化规则 `imageMogr2/format/webp/quality/80`，在同一桶、同一目录生成 `yyyyMMdd_uuid_compressed.webp` 展示图，原图使用独立对象键。压缩质量取原图质量和 80 的较小值。以数据万象返回的实际格式、宽高、质量、主色调、方向和帧数为准，通过 `models.vo.image.ImageUploadVo` 一并返回原图 `originalObjectKey`、展示图 `thumbnailObjectKey`、原始文件名和原图大小。调用方列表展示使用压缩图，详情展示使用原图。格式统一为小写，原图信息或压缩结果缺失、无效时抛出业务异常，压缩结果须匹配目标对象键、WebP 格式及非零大小。存储桶由主配置 `cos.bucket` 引用 `application-dev.yaml` 中的 `imagecloud.cos.bucket`。调用方负责权限校验，桶所在地域需支持数据万象。
+图片处理模块内部通过 `utils.manager.CosManager.uploadImage(MultipartFile, String)` 上传图片，第二个参数为存储前缀，例如 `avatars/`、`images/` 或 `spaces/{spaceId}/`。方法校验原始文件名后缀白名单 `jpg、jpeg、png、webp、gif、bmp、tif、tiff`，统一后缀大小写，在前缀下生成 `yyyyMMdd_uuid.后缀` 对象键，日期使用服务器本地日期，图片大小上限为 20MB。底层对象存取由通用工具 `utils.CosUtil` 承担：`uploadFile` 复用 COS 客户端并关闭上传流，`downloadFile` 返回已打开的输入流，`getObjectUrl` 拼接长期访问地址，不包含图片业务规则。上传请求设置 `Pic-Operations.is_pic_info=1`，并添加持久化规则 `imageMogr2/format/webp/quality/80`，在同一桶、同一目录生成 `yyyyMMdd_uuid_compressed.webp` 展示图，原图使用独立对象键。压缩质量取原图质量和 80 的较小值。以数据万象返回的实际格式、宽高、质量、主色调、方向和帧数为准，通过 `models.vo.image.ImageUploadVo` 一并返回原图 `originalObjectKey`、展示图 `thumbnailObjectKey`、原始文件名和原图大小。调用方列表展示使用压缩图，详情展示使用原图。格式统一为小写，原图信息或压缩结果缺失、无效时抛出业务异常，压缩结果须匹配目标对象键、WebP 格式及非零大小。存储桶由主配置 `cos.bucket` 引用 `application-dev.yaml` 中的 `imagecloud.cos.bucket`。调用方负责权限校验，桶所在地域需支持数据万象。
 
-`CosUtils.downloadFile(String)` 使用官方 `GetObjectRequest` 和流式下载接口，返回已打开的 `InputStream`。接口调用方在下载前校验访问权限，取得流后设置 `Content-Type` 和 `Content-Disposition: attachment` 等响应头，通过 try-with-resources 将内容写入 HTTP 响应并关闭输入流以释放 COS 连接。工具类将获取对象时的 SDK 异常转换为业务异常，流读取和响应写入阶段的 I/O 异常由调用方处理。
+共用上传方法 `uploadImage` 除原图、压缩图长期地址外，同时返回数据万象识别的宽高、格式、文件大小和原始文件名。前端在创建或替换图片时通过 `imageMeta` 原样回传这些属性；服务端仅用 `CosManager.parseUploadedImageUrl` 校验 URL 归属并推导对象键，不再访问 COS 读取对象元数据。
+
+管理员批量导入通过 `POST /api/images/admin/import` 触发，使用 `SseEmitter` 推送 `progress` 事件和最终 `done` 事件。`UnsplashScraper` 以无头 Chromium 打开搜索页，读取卡片后逐张请求详情页补全作者、主题和标签；`BatchImageImportServiceImpl` 负责按 `image.source_url` 去重、下载高清图、复用 `CosManager.uploadImage` 转存，并调用 `ImageService.createByImport` 入库，审核按管理员操作自动通过。分类取详情页第一个主题映射的中文名，未命中时退化为查询关键词；单次上限 60 张，同一管理员同时只允许一个任务。`source_url` 仅由导入流程写入，普通上传保持为空。前端使用 `fetch` 读取 SSE 流，因为 `EventSource` 无法携带 `Authorization` 头。
+
+`CosUtil.downloadFile(String)` 使用官方 `GetObjectRequest` 和流式下载接口，返回已打开的 `InputStream`。接口调用方在下载前校验访问权限，取得流后设置 `Content-Type` 和 `Content-Disposition: attachment` 等响应头，通过 try-with-resources 将内容写入 HTTP 响应并关闭输入流以释放 COS 连接。工具类将获取对象时的 SDK 异常转换为业务异常，流读取和响应写入阶段的 I/O 异常由调用方处理。
 
 ## REST API 响应
 
@@ -91,6 +96,8 @@ Spring MVC 为 `/api/**` 接口启用跨域访问，跨域认证使用 `Authoriz
 
 控制器使用 `ResultUtil.ok()` 或 `ResultUtil.ok(data)` 生成 `code` 为 `200` 的响应体。`ResultUtil.error(errorCode)` 将业务错误码和默认提示写入响应体。
 
+状态类字段以 Java 枚举建模，在 VO 组装阶段转换为可读字符串后返回，不在响应中新增裸数字状态码。图片审核状态、VIP 限制和性别等既有数值编码保持当前契约，不做回溯改造，由前端负责展示映射。各业务模块的具体状态字段在对应章节说明。
+
 ### 错误响应
 
 JSON 响应体中的 `code` 为四位整数，前三位使用 HTTP 状态编号表示错误类别，末位 `0` 表示通用错误，`1`–`9` 用于细分场景。客户端按响应体中的 `code` 处理具体错误，`message` 用于展示。Spring MVC 和认证层的错误响应采用相同的结构。
@@ -100,7 +107,7 @@ JSON 响应体中的 `code` 为四位整数，前三位使用 HTTP 状态编号�
 | 错误码前三位 | 通用错误码 | 细分错误码 |
 | --- | --- | --- |
 | `400` | `4000` 请求格式或参数类型错误 | `4001` 参数校验失败 |
-| `401` | `4010` 缺少访问令牌 | `4011` 登录凭据错误，`4012` 访问令牌无效 |
+| `401` | `4010` 缺少访问令牌 | `4011` 登录凭据错误，`4012` 访问令牌无效，`4013` 账户已封禁 |
 | `403` | `4030` 权限不足 | |
 | `404` | `4040` 资源不存在 | |
 | `405` | `4050` 请求方法不受支持 | |
@@ -127,21 +134,27 @@ JSON 响应体中的 `code` 为四位整数，前三位使用 HTTP 状态编号�
 
 公开注册接口 `POST /api/auth/register` 接收 `account`、`password` 和可选的 `displayName`。账号去除首尾空白后为 3–16 位 ASCII 字母、数字或下划线，保留并区分大小写。密码为 8–32 位，由后端生成带算法标识的密码哈希。新账号默认是正常状态的普通用户。数据库按区分大小写的规则约束登录名唯一性，包含逻辑删除的账号。注册成功返回用户 ID 和保存的账号。
 
-公开登录接口 `POST /api/auth/login` 先校验请求字段，密码长度与注册一致，为 8–32 个字符。再按大小写精确查询未删除的账号，使用注册时的密码编码器对比密码，并校验账号状态。找不到账号时使用占位哈希执行密码校验，各类凭据失败统一返回 `4011`。成功时使用配置的 RSA 私钥签发 RS256 JWT，默认有效期为 30 分钟。响应返回令牌、有效期和当前用户的基础资料，包含实时计算的 VIP 权益状态，以及 本地日期时间格式的 `editTime` 和 `updateTime`。新账号的 `editTime` 初始为创建时间，历史账号的空值继续兼容。
+公开登录接口 `POST /api/auth/login` 先校验请求字段，密码长度与注册一致，为 8–32 个字符。再按大小写精确查询未删除的账号，使用注册时的密码编码器对比密码，并校验账号状态。找不到账号时使用占位哈希执行密码校验，各类凭据失败统一返回 `4011`。成功时使用配置的 RSA 私钥签发一对 RS256 JWT：访问令牌默认有效期 15 分钟，刷新令牌默认固定有效期 7 天且不随刷新顺延。访问令牌携带 `typ=access` 与父刷新令牌 ID 声明 `prt`，刷新令牌使用独立受众、携带 `typ=refresh` 且 `jti` 即刷新令牌 ID。响应返回访问令牌、有效期、刷新令牌、刷新令牌有效期和当前用户的基础资料，包含实时计算的 VIP 权益状态，以及本地日期时间格式的 `editTime` 和 `updateTime`。新账号的 `editTime` 初始为创建时间，历史账号的空值继续兼容。
 
-Spring MVC 认证拦截器覆盖 `/api/**`，匿名业务入口为 `POST /api/auth/register` 和 `POST /api/auth/login`，CORS 预检沿用跨域配置。拦截器独立解析 `Authorization: Bearer`，校验 RS256 签名、签发者、受众、有效期、用户 ID 和令牌 ID，并检查 Redis 撤销记录。缺少令牌返回业务码 `4010`，令牌失效返回 `4012`，无法确认 Redis 撤销状态时返回 `5030`。
+Spring MVC 认证拦截器覆盖 `/api/**`，匿名业务入口为 `POST /api/auth/register`、`POST /api/auth/login` 和 `POST /api/auth/refresh`，CORS 预检沿用跨域配置。拦截器独立解析 `Authorization: Bearer`，校验 RS256 签名、签发者、受众、有效期、用户 ID、令牌 ID 和令牌类型，并用一次批量读取检查访问令牌 ID 与其 `prt` 对应的刷新令牌 ID 是否已撤销。缺少令牌返回业务码 `4010`，令牌失效返回 `4012`，无法确认 Redis 撤销状态时返回 `5030`。
+
+刷新令牌在 Redis 按用户维护有序集合 `imagecloud:auth:refresh-user:{userId}`，成员为刷新令牌 ID、分数为登录时刻，每个账号最多保留 3 个设备会话。新登录通过 Lua 脚本原子加入成员、按分数弹出超出上限的最旧成员并把集合过期时间续到 7 天，被弹出的刷新令牌立即写入撤销记录。撤销记录使用键 `imagecloud:auth:revoked:{jti}`，过期时间等于对应令牌的剩余有效期。
+
+`POST /api/auth/refresh` 匿名可用，接收 `refreshToken` 并按独立受众与 `typ=refresh` 验签。校验通过后要求该刷新令牌 ID 仍在用户会话集合内、账号仍为正常状态，随后签发新的访问令牌，`prt` 指向同一个刷新令牌 ID，刷新令牌与有效期保持不变。刷新令牌无效、过期、被撤销或账号不可用时返回 `4012`，Redis 不可用时返回 `5030`，响应设置 `Cache-Control: no-store`。
+
+`POST /api/auth/logout` 撤销当前访问令牌，并在存在 `prt` 时同步移除该设备的刷新令牌，其他设备不受影响。管理员停用或删除账号、用户修改密码时清空该用户的全部刷新会话，并为每个被移除的刷新令牌写入撤销记录，因此相关访问令牌最迟在 15 分钟内失效。前端访问令牌保存在 `sessionStorage`，刷新令牌保存在 `localStorage`，同浏览器重开后可静默续期；访问令牌失效时请求层调用刷新接口并重放一次原请求，另在到期前 2 分钟主动刷新。
 
 认证通过后，拦截器将 JWT 中的操作者 ID 绑定到请求线程，在线程处理结束时清理。Controller 方法可通过 `@AuthCheck` 声明最低平台角色，切面按线程中的操作者 ID 查询数据库，校验最新账号状态、角色和 VIP 到期时间。账号不存在或已停用时返回业务码 `4012`。`USER` 允许所有平台角色，`VIP` 允许会员未到期的 `VIP` 和 `ADMIN`，`ADMIN` 仅允许管理员。角色不足时返回业务码 `4030`。`GET /api/auth/session` 由认证服务查询最新账号资料，确认账号有效后返回 `data.user` 和 UTC 到期时间 `data.expiresAt`。空间和图片的资源权限由所属业务服务校验。
 
 `GET /api/admin/users/{id}` 要求管理员权限。接口可查询正常和停用的用户，并返回账号原始值、头像字段、角色、状态和本地日期时间字段。响应白名单排除密码和密码哈希。`GET /api/users/{id}` 允许登录用户查询正常用户的登录账号、公开身份、昵称和可访问的头像地址，路径 ID 只用于定位用户，响应不返回主键。公开身份为 `USER`、`VIP` 或 `ADMIN`，VIP 到期后按普通用户返回。公开资料中的头像字段返回已保存的固定 URL，未设置头像时为空。逻辑删除的账号在两个接口均返回业务码 `4040`，公开资料接口对停用账号也返回 `4040`。`GET /api/heartbeat` 也要求有效登录态。
 
-`POST /api/images/avatars` 要求有效登录态和正常账号，使用 multipart/form-data 的 `file` 字段上传图像。复用 `CosUtils.uploadImage`，所有用户头像统一使用 `avatars/` 存储前缀，文件名由工具生成 UUID，图像上限 20MB，整个 multipart 请求上限 21MB。上传后将本次原图和压缩头像对象的 ACL 均设置为 PublicRead，返回压缩头像 `avatarUrl` 和原图 `avatarOriginalUrl` 两个 SDK 生成的公开固定 HTTPS URL，可保存并长期展示。响应设置 `Cache-Control: no-store`，日志仅记录用户 ID 和对象键。公开读设置失败时返回 `5030`，上传和删除操作仍通过后端权限控制。
+`POST /api/images/avatars` 要求有效登录态和正常账号，使用 multipart/form-data 的 `file` 字段上传图像。复用 `CosManager.uploadImage`，所有用户头像统一使用 `avatars/` 存储前缀，文件名由工具生成 UUID，图像上限 20MB，整个 multipart 请求上限 21MB。上传后将本次原图和压缩头像对象的 ACL 均设置为 PublicRead，返回压缩头像 `avatarUrl` 和原图 `avatarOriginalUrl` 两个 SDK 生成的公开固定 HTTPS URL，可保存并长期展示。响应设置 `Cache-Control: no-store`，日志仅记录用户 ID 和对象键。公开读设置失败时返回 `5030`，上传和删除操作仍通过后端权限控制。
 
 `user_account.avatar_url` 保存压缩头像固定 URL，`avatar_original_url` 保存原图固定 URL。上传成功返回 `data.avatarUrl` 和 `data.avatarOriginalUrl`，前端保存个人资料时提交这两个字段，省略或 null 的字段保持原值，空字符串可清空。
 
 `GET /api/images/avatars/{id}/original` 允许登录用户查询正常且未删除用户的原始头像，直接读取用户表 `avatar_original_url` 并返回 `Response<String>`。前端点击头像时读取 `data` 中的固定 URL 并加载。无效 ID 返回 `4000` 或 `4001`，账号不可用或原图字段为空时返回 `4040`。
 
-用户表新增可空的 `gender`、`bio`、`email`、`phone_number`、`birth_month`。API 字段为 `gender`、`bio`、`email`、`phoneNumber`、`birthMonth`。性别为 0 未设置、1 男、2 女，自我介绍最多 500 字符，邮箱最多 254 字符并校验邮箱格式，手机号为 6–20 位数字且可带前缀 +，出生年月采用 YYYY-MM 且不能晚于当前年月。
+用户表新增可空的 `gender`、`bio`、`email`、`phone_number`、`birth_month`。API 字段为 `gender`、`bio`、`email`、`phoneNumber`、`birthMonth`。性别为 0 未设置、1 男、2 女，自我介绍最多 500 字符，邮箱最多 254 字符并校验邮箱格式，手机号为 6–20 位数字且可带前缀 +，出生年月采用 YYYY-MM 且不能晚于当前年月。平台角色与账号状态以字符串枚举返回；性别属于历史数值编码，保持现状不做回溯改造。今后新增的用户状态字段以枚举建模，并在返回前转换为可读字符串。
 
 `GET /api/auth/session` 的 `data.user` 和登录结果返回本人这五个字段，供个人主页展示。`PATCH /api/users/me` 允许本人修改这些字段，null 或省略保持原值，文本空字符串可清空。管理员详情和分页返回全部五项，管理员可通过已有 `PATCH /api/admin/users` 修改。按 ID 查询他人资料的 `GET /api/users/{id}` 返回性别、自我介绍、邮箱、出生年月，手机号仅本人和管理员可见。管理员及用户本人编辑均刷新 edit_time。
 
@@ -161,24 +174,47 @@ Spring MVC 认证拦截器覆盖 `/api/**`，匿名业务入口为 `POST /api/au
 
 ### 上传、编辑与图片读取
 
-图片主表使用 `image`，实体为 `com.blank.imagecloud.models.entity.Image`，最终建表结构维护在 `src/main/resources/schema.sql`，后续表结构调整直接修改对应的 `CREATE TABLE`。主表保存可为空的所属空间（为空表示图片不属于任何空间）、上传者、名称说明、单个大分类、JSON 标签数组、原始文件名，以及原图 `original_object_key` 和展示用压缩图 `thumbnail_object_key`。上传返回字段 `originalObjectKey`、`thumbnailObjectKey` 与实体保持一致。名称最多 16 个字符，说明最多 128 个字符，分类最多 16 个字符，标签单项最多 20 个字符，原图格式最多 10 个字符，格式和尺寸以数据万象结果为准。主表还保存审核状态 `audit_status`（0 未审核、1 通过、2 不通过，新图片默认 0）、审核信息 `audit_message`、审核人 `auditor_id` 和本地审核时间 `audit_time`，未审核时后三项为空。`vip_only` 为 1 时要求有效 VIP，并继续校验空间权限。Redis Set 记录点赞用户，主表 `like_count` 保存允许延迟的数量快照，具体点赞接口和同步流程后续实现。图片主表的创建时间由数据库生成，审核时间由应用写入本地日期时间，`edit_time` 初始为创建时间（数据库默认值），用户或管理员编辑时刷新，`update_time` 由 MySQL 自动维护。当前主表省略 `version_no` 和 `mime_type`，后续版本发布及冲突校验通过独立版本结构设计，与编辑协作模块对齐后实现。
+图片主表使用 `image`，实体为 `com.blank.imagecloud.models.entity.Image`，最终建表结构维护在 `src/main/resources/schema.sql`，后续表结构调整直接修改对应的 `CREATE TABLE`。主表保存可为空的所属空间（为空表示图片不属于任何空间）、上传者、名称说明、单个大分类、JSON 标签数组、原始文件名，以及原图 `original_object_key` 和展示用压缩图 `thumbnail_object_key`。上传返回字段 `originalObjectKey`、`thumbnailObjectKey` 与实体保持一致。名称最多 64 个字符（其中汉字最多 10 个），说明最多 256 个字符，分类最多 16 个字符，标签单项最多 20 个字符，原图格式最多 10 个字符，格式和尺寸以数据万象结果为准。主表还保存审核状态 `audit_status`（0 未审核、1 通过、2 不通过，新图片默认 0）、审核信息 `audit_message`、审核人 `auditor_id` 和本地审核时间 `audit_time`，未审核时后三项为空。`vip_only` 为 1 时要求有效 VIP，并继续校验空间权限。审核状态和 VIP 限制属于历史数值编码，接口原样返回、由前端负责展示映射；今后新增的图片状态字段以枚举建模，并在 VO 组装时转换为可读字符串。`view_count` 记录图片浏览量，新图片默认为 0，具体浏览统计流程后续实现。图片主表的创建时间由数据库生成，审核时间由应用写入本地日期时间，`edit_time` 初始为创建时间（数据库默认值），用户或管理员编辑时刷新，`update_time` 由 MySQL 自动维护。当前主表省略 `version_no` 和 `mime_type`，后续版本发布及冲突校验通过独立版本结构设计，与编辑协作模块对齐后实现。
 
 1. 浏览器通过 REST 上传。后端校验空间权限、文件内容和大小，生成对象键并将原图写入 COS 桶，写入成功后提交图片记录。对象键由服务端生成，MySQL 保存对象键和图片元数据。
 2. 缩略图使用预设处理规则。用户可在 Canvas 中预览编辑效果，并提交裁剪、旋转、缩放或压缩参数。后端校验参数范围并转换为数据万象规则。数据万象为缩略图、优化图和编辑结果生成独立对象，保留原图。结果对象写入成功后，图片管理模块在 MySQL 中提交新版本。
 3. 管理员先独立上传图片获取 URL，再提交图片信息。新增或更新记录失败时返回错误，由调用方重新上传后再提交。图片主表通过单条 SQL 自动提交，图库展示已成功保存的图片记录。
 4. 用户请求原图或派生图时，后端先检查访问权限，再按对应对象键拼接长期访问地址。存储桶为公有读，地址不包含签名参数，可长期直接使用。参考 [腾讯云图片持久化处理](https://cloud.tencent.com/document/product/436/55377)。
 
+### 共用图片上传与用户创建接口
+
+用户与管理员共用 `ImageService.uploadImage`、`ImageCreateRequest`、`ImageUploadMetaRequest` 和 `ImageUploadResultVo`，图片文件上传与图片记录保存分两步执行。
+
+- `POST /api/images/uploads` 为用户和管理员共用的文件上传入口，登录态由认证拦截器统一校验，通过 multipart/form-data 的 `file` 上传图片，最多 20MB。返回原图 `imageUrl`、压缩图 `thumbnailUrl`、`originalFilename`、`fileSize`、`format`、`width`、`height` 及 `signature`，响应设置 `Cache-Control: no-store`。
+- `POST /api/images/create` 使用 JSON 提交 `imageUrl`、`imageMeta`、`signature`、`name`，以及可选 `description`、`category`、`tags`、`vipOnly`。`imageMeta` 由上传响应中的五项图片属性组成。上传签名绑定当前登录者、原图 URL 和图片属性，复用现有 RSA 密钥执行 SHA256withRSA 签名校验。缺失签名、属性被修改或其他用户回传签名时返回 4001。签名校验和 URL 解析在保存前完成，保存流程使用单条插入自动提交。
+- 用户创建的图片固定为 `audit_status=0`，`auditor_id`、`audit_time`、`audit_message` 为空，上传者由登录态赋值，浏览量初始化为 0，时间由数据库按既定规则维护。审核字段由服务端控制。
+- `PATCH /api/images` 使用 JSON 局部更新本人上传的图片，`uploaderId` 不是当前登录用户时返回 4030。省略或 null 保持原值，说明和分类可传空字符串清空，`tags: []` 清空标签；同时提交 `imageUrl`、`imageMeta` 和 `signature` 时可替换图片，签名须绑定当前用户与本次上传结果。保存后图片回到未审核：`audit_status=0`，`audit_message`、`auditor_id`、`audit_time` 显式清空，并刷新 `edit_time`。图片不存在或更新影响行数为零返回 4040，成功仅返回业务码 200。
+- 创建与编辑入口统一通过 `ImageServiceImpl` 的公共审核字段方法生成审核数据：管理员操作自动通过，`audit_message` 写入“管理员操作，自动通过”，审核人和审核时间取当前管理员；用户操作回到未审核并清空审核痕迹。
+- `spaceId` 省略或为 null 时，图片没有所属空间；提交有效 ID 时，将该 ID 保存为图片的所属空间。后续空间模块接入时，在保存图片前补充空间权限校验，沿用当前请求字段和归属语义。
+
+### 用户图片条件查询
+
+- `POST /api/images/search` 通过 JSON `ImageQueryRequest` 提交条件，复用 `PageRequest`，默认第 1 页、每页 20 条，最大 100 条。不提供图片 ID、空间 ID、上传者 ID、上传者昵称或账号查询条件。空间条件使用名称 `spaceName`，待空间服务接入；分类、格式、VIP 限制精确匹配，图片名称按字面包含匹配，标签数组内的所有标签同时匹配，创建时间支持包含边界的范围筛选。空白空间名、图片名称、分类、格式及空标签数组不参与筛选。格式转为小写。
+- 服务端固定筛选审核通过且未逻辑删除的记录，非有效 VIP 仅可查询 `vip_only=0`；有效 VIP（到期当天仍有效）及管理员可查询两类图片。权限条件在分页 SQL 中生效，`total` 与列表范围相同，结果按 ID 倒序，响应禁止缓存。
+- 返回 `Response<ImagePageVo>`，分页字段为 `records`、`total`、`page`、`pageSize`，每条 `ImageVo` 仅含 `id`、`uploader`（含 `id`、`displayName`、`avatarUrl` 的上传者公开摘要，账号已注销时为空）、`name`、`description`、`category`、`tags`、`originalUrl`、`thumbnailUrl`、`format`、`fileSize`、`width`、`height`、`vipOnly`、`viewCount`、`createdAt`。上传者摘要按当前页去重后一次批量查询回填，不包含账号、邮箱、性别等个人资料，需要完整资料时仍按 ID 调用用户主页接口。复用已有长期 URL 组装、标签规整、时间范围校验及 API 日志切面。
+- 用户查询请求使用 `spaceName`，后续由空间服务按名称查出当前用户可访问的空间 ID，再约束 `image.space_id`。数据库仍存空间 ID，创建图片时提交空间 ID 的归属语义不变。当前尚无空间表及空间服务，非空空间名称暂返回业务码 `5030` 和“空间名称查询尚未接入空间服务”，不静默忽略条件；未提交空间名时沿用现有查询。空间模块接入后补充名称解析与可见范围约束，当前接口尚不提供个人或团队空间的访问隔离。
+
+### 我的图库
+
+- `POST /api/images/mine` 通过 JSON `MyImageQueryRequest` 提交条件，上传者固定为当前登录用户，不接受上传者参数，避免越权读取他人未公开记录。查询包含待审核、已通过和未通过图片，可按名称片段、分类、审核状态筛选，复用 `PageRequest` 分页并按图片 ID 倒序，响应禁止缓存。
+- 返回 `Response<MyImagePageVo>`，每条 `MyImageVo` 在公开字段基础上增加 `auditStatus`、`auditMessage`、`editTime`，供本人查看审核进度与不通过原因；登录态无效返回认证错误码。
+- `DELETE /api/images/{id}` 由上传者删除本人图片：先按 ID 读取记录，记录不存在返回 4040，上传者不是当前登录用户返回 4030，校验通过后按 ID 逻辑删除，不删除 COS 上的原图和压缩图对象。
+
 ### 管理员图片接口
 
 `/api/images/admin` 下的接口均要求 `@AuthCheck(PlatformRole.ADMIN)`，操作者 ID 取自当前登录态。
 
-- `POST /api/images/admin/uploads` 独立接收 multipart/form-data 的 `file`，最多 20MB。对象统一使用服务端生成的 `images/` 前缀，空间归属在提交图片信息时确定。返回 `imageUrl`（原图）和 `thumbnailUrl`（压缩图），均为长期地址，响应设置 `Cache-Control: no-store`。
-- `POST /api/images/admin` 使用 JSON 提交必填的 `imageUrl`、`name` 和可选的 `spaceId`、`description`、`category`、字符串数组 `tags`、`vipOnly`。后端校验 URL 指向当前 COS 桶的图片原图路径，提取对象键后通过 SDK 读取原图与压缩图对象、原文件名元数据和数据万象图片属性，数据库保存对象键及这些真实属性。历史对象缺少原文件名元数据时使用对象文件名。图片信息通过单条插入自动提交，上传者为当前管理员，审核直接通过，成功仅返回业务码 200。保存失败由调用方重新上传后提交。
+- `POST /api/images/admin/create` 使用 JSON 提交必填的 `imageUrl`、`imageMeta`、`signature`、`name`，以及可选 `spaceId`、`description`、`category`、`tags`、`vipOnly`。管理员通过共用的 `POST /api/images/uploads` 上传图片，创建时校验与当前管理员绑定的签名，按 URL 推导对象键，并使用上传响应回传的属性。上传者及审核人为当前管理员，审核状态直接通过，审核信息固定为“管理员操作，自动通过”，审核时间取服务端本地时间，成功仅返回业务码 200。
 - `DELETE /api/images/admin/{id}` 通过 MyBatis-Plus 按 ID 逻辑删除图片记录，不删除 COS 上的原图和压缩图对象，`update_time` 由 MySQL 自动刷新，创建、编辑及审核时间保留。
 - `GET /api/images/admin/{id}` 返回管理视角详情，包含图片元数据、`uploaderId`、审核状态、审核信息、审核人和审核时间，以及原图与压缩图的长期访问地址。地址由 COS 客户端按对象键拼接，存储桶为公有读；响应只返回地址，不暴露对象键。响应设置 `Cache-Control: no-store`。
-- `GET /api/images/admin` 按条件分页查询图片，与用户条件查询同构：名称和分类字面包含匹配，图片 ID、空间 ID、上传用户 ID、审核状态和 VIP 限制精确匹配，创建时间支持包含边界的范围筛选，多个条件同时生效，省略条件不参与筛选。结果按图片 ID 倒序，每条记录均为补全长期访问地址的详情，返回 `records`、`total`、`page`、`pageSize`。
+- `GET /api/images/admin` 按条件分页查询图片：名称和分类字面包含匹配，图片 ID、空间 ID、上传用户 ID、审核状态和 VIP 限制精确匹配，创建时间支持包含边界的范围筛选，多个条件同时生效，省略条件不参与筛选。结果按图片 ID 倒序，每条记录均为补全长期访问地址的详情，返回 `records`、`total`、`page`、`pageSize`。
 - `PATCH /api/images/admin/audit` 使用 JSON 提交审核结果，请求体包含目标图片 `id`、审核结论 `auditStatus` 和审核信息 `auditMessage`。审核结论只接受通过（`1`）和不通过（`2`），不通过时审核信息必填，通过时忽略提交内容并清空历史审核信息。审核人 ID 取自登录态，不接受客户端提交。允许对已审核图片改判，每次审核刷新审核人和审核时间。接口以单条更新自动提交，影响行数为零返回 4040，成功仅返回业务码 200。
-- `PATCH /api/images/admin/{id}` 使用 JSON 局部更新，省略或 null 保持原值，说明和分类可传空字符串清空，`tags: []` 清空标签。可选 `imageUrl` 指向已上传原图，后端从 COS 和数据万象读取属性以替换图片。空更新返回 4001，更新影响行数为零返回 4040。图片元数据及对象引用通过单条更新自动提交。管理员编辑保留审核字段并刷新 `edit_time`，`update_time` 由 MySQL 自动刷新，成功仅返回业务码 200。
+- `PATCH /api/images/admin` 使用 JSON 局部更新，省略或 null 保持原值，说明和分类可传空字符串清空，`tags: []` 清空标签。可选 `imageUrl` 指向已上传原图，后端从 COS 和数据万象读取属性以替换图片。空更新返回 4001，更新影响行数为零返回 4040。图片元数据及对象引用通过单条更新自动提交。管理员编辑后自动通过，审核信息写为“管理员操作，自动通过”，审核人和审核时间取当前管理员，同时刷新 `edit_time`，`update_time` 由 MySQL 自动刷新，成功仅返回业务码 200。
 
 ### 编辑权与实时状态
 

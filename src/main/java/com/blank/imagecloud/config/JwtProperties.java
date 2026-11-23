@@ -23,9 +23,17 @@ public class JwtProperties {
     @NotBlank
     private String audience;
 
+    /** 刷新令牌的受众标识，使刷新令牌无法调用业务接口。 */
+    @NotBlank
+    private String refreshAudience;
+
     /** 访问令牌有效期。 */
     @NotNull
     private Duration accessTokenTtl;
+
+    /** 刷新令牌有效期，同一浏览器在该期限内可免登录。 */
+    @NotNull
+    private Duration refreshTokenTtl;
 
     /** RSA 私钥的 PKCS#8 PEM 文件位置。 */
     @NotBlank

@@ -17,6 +17,8 @@ import com.blank.imagecloud.models.vo.user.PublicUserVo;
 import com.blank.imagecloud.models.vo.user.UserAvatarUploadVo;
 import com.blank.imagecloud.models.vo.auth.RegisterVo;
 import org.springframework.web.multipart.MultipartFile;
+import java.util.Collection;
+import java.util.List;
 
 /** 定义用户账号创建、管理写入和资料查询。 */
 public interface UserService {
@@ -60,6 +62,14 @@ public interface UserService {
      * @return 账号实体，账号不存在或已逻辑删除时返回 null
      */
     UserAccount findAccountForAuthentication(Long id);
+
+    /**
+     * 批量读取图片列表内嵌上传者摘要所需的公开资料。
+     *
+     * @param ids 需要读取的用户 ID，可为空
+     * @return 仅含 ID、昵称和头像地址的正常账号；已删除或禁用账号不会返回
+     */
+    List<UserAccount> findPublicAccountsByIds(Collection<Long> ids);
 
     /**
      * 创建公开注册的普通账号。

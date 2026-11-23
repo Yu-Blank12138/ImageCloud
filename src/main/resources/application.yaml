@@ -55,8 +55,20 @@ imagecloud:
     jwt:
       issuer: "${IMAGECLOUD_JWT_ISSUER:https://imagecloud.invalid}"
       audience: "${IMAGECLOUD_JWT_AUDIENCE:imagecloud-api}"
-      access-token-ttl: "${IMAGECLOUD_JWT_ACCESS_TOKEN_TTL:30m}"
+      refresh-audience: "${IMAGECLOUD_JWT_REFRESH_AUDIENCE:imagecloud-refresh}"
+      access-token-ttl: "${IMAGECLOUD_JWT_ACCESS_TOKEN_TTL:15m}"
+      refresh-token-ttl: "${IMAGECLOUD_JWT_REFRESH_TOKEN_TTL:7d}"
       private-key-location: "${IMAGECLOUD_JWT_PRIVATE_KEY_LOCATION:}"
+  import:
+    unsplash:
+      # 单次批量导入最多抓取的图片数量。
+      max-count: 60
+      # 单个导入任务的 SSE 连接超时时间，需覆盖抓取与下载耗时。
+      task-timeout: 10m
+      # 是否以无头模式运行 Chromium，本地排查抓取问题时可以改为 false。
+      headless: true
+      # 浏览器通道，chrome 表示复用系统 Google Chrome；站点会拦截 Playwright 自带的 Chromium，不建议留空。
+      browser-channel: chrome
 
 # springdoc-openapi项目配置
 springdoc:

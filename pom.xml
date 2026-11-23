@@ -143,6 +143,16 @@
             <artifactId>hutool-all</artifactId>
             <version>5.8.48</version>
         </dependency>
+
+        <!-- Microsoft Playwright 的 Java 库，用于驱动系统 Google Chrome 抓取 Unsplash 搜索页与详情页。
+             需要本机安装 Google Chrome；首次创建驱动会尝试下载自带浏览器，
+             可通过环境变量 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 跳过。
+             官方文档 https://playwright.dev/java/docs/intro -->
+        <dependency>
+            <groupId>com.microsoft.playwright</groupId>
+            <artifactId>playwright</artifactId>
+            <version>1.65.1</version>
+        </dependency>
     </dependencies>
 
     <build>

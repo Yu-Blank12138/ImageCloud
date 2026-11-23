@@ -130,14 +130,14 @@ onBeforeUnmount(() => URL.revokeObjectURL(url.value))
 dialog {
   width: min(400px, 92vw);
   padding: 24px;
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 14px;
   background: white;
-  box-shadow: 0 18px 50px #183d3126;
+  box-shadow: 0 18px 50px #11131826;
 }
 
 dialog::backdrop {
-  background: #183d3144;
+  background: #11131844;
 }
 
 h2 {
@@ -147,7 +147,7 @@ h2 {
 
 .crop-hint {
   margin: 8px 0 14px;
-  color: #7b8774;
+  color: #5f6773;
   font-size: 0.8rem;
 }
 
@@ -158,7 +158,7 @@ h2 {
   height: 300px;
   margin: auto;
   border-radius: 50%;
-  background: #f0f2ea;
+  background: #f1f3f7;
   touch-action: none;
   cursor: grab;
 }
@@ -178,7 +178,7 @@ h2 {
 
 p[role='alert'] {
   margin: 10px 0 0;
-  color: #862a2b;
+  color: #b42318;
   font-size: 0.8rem;
 }
 
@@ -187,7 +187,7 @@ p[role='alert'] {
   align-items: center;
   gap: 12px;
   margin-top: 16px;
-  color: #46564b;
+  color: #3a404b;
   font-size: 0.85rem;
 }
 
@@ -204,17 +204,17 @@ p[role='alert'] {
 
 .dialog-actions button {
   padding: 10px 18px;
-  border: 1px solid #b9c2b9;
+  border: 1px solid #c9ced8;
   border-radius: 8px;
-  background: #f6f8f2;
-  color: #224c42;
+  background: #f1f3f7;
+  color: #2563eb;
   font: inherit;
   cursor: pointer;
 }
 
 .dialog-actions .primary {
-  background: #245443;
-  border-color: #245443;
+  background: #2563eb;
+  border-color: #2563eb;
   color: #fff;
 }
 </style>

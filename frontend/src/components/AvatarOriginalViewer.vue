@@ -30,7 +30,7 @@ async function load() {
   const current = ++generation
   error.value = ''
   url.value = ''
-  if (!session || getActiveSession()?.accessToken !== session.accessToken) { close(); return }
+  if (!session || getActiveSession()?.user.id !== session.user.id) { close(); return }
   loading.value = true
   try {
     // 未保存上传查看本次原图，避免误查账号仍在使用的旧头像。
@@ -39,7 +39,7 @@ async function load() {
       const id = props.targetId ?? session.user.id
       if (typeof id === 'number' && !Number.isSafeInteger(id)) throw new Error('无法确认当前账号的准确 ID，请稍后重试。')
       const original = await fetchAvatarOriginal(String(id), session.accessToken, controller.signal)
-      if (current !== generation || getActiveSession()?.accessToken !== session.accessToken) return
+      if (current !== generation || getActiveSession()?.user.id !== session.user.id) return
       url.value = original
     }
   } catch (failure) {
@@ -60,8 +60,9 @@ function imageFailed() {
   error.value = '原图加载失败，请重试。'
 }
 
-watch(() => getActiveSession()?.accessToken, (token) => {
-  if (token !== session?.accessToken) close()
+// 令牌静默刷新不影响查看原图，仅账号变化或退出登录时关闭。
+watch(() => getActiveSession()?.user.id, (userId) => {
+  if (!session || userId !== session.user.id) close()
 }, { flush: 'sync' })
 
 onMounted(() => {
@@ -100,15 +101,15 @@ onBeforeUnmount(() => {
   max-width: none;
   max-height: calc(100svh - 32px);
   padding: 0;
-  border: 1px solid #dce5d8;
+  border: 1px solid #c9ced8;
   border-radius: 14px;
-  background: #f9faf7;
-  color: #183d31;
-  box-shadow: 0 24px 90px #102a3050;
+  background: #f7f8fa;
+  color: #111318;
+  box-shadow: 0 24px 90px #11131850;
 }
 
 .avatar-viewer::backdrop {
-  background: #122521b8;
+  background: #111318b3;
 }
 
 header {
@@ -117,7 +118,7 @@ header {
   justify-content: space-between;
   gap: 20px;
   padding: 20px 24px;
-  border-bottom: 1px solid #e1e6db;
+  border-bottom: 1px solid #e3e6ec;
   background: white;
 }
 
@@ -128,16 +129,16 @@ h2 {
 
 header p {
   margin: 8px 0 0;
-  color: #738276;
+  color: #5f6773;
   font-size: 0.85rem;
 }
 
 button {
   padding: 10px 16px;
-  border: 1px solid #bac8ba;
+  border: 1px solid #c9ced8;
   border-radius: 8px;
   background: white;
-  color: #224c42;
+  color: #2563eb;
   font: inherit;
   cursor: pointer;
 }
@@ -151,7 +152,7 @@ button {
 }
 
 button:focus-visible {
-  outline: 3px solid #628d76;
+  outline: 3px solid #067647;
   outline-offset: 3px;
 }
 

@@ -20,9 +20,10 @@ import com.blank.imagecloud.models.dto.user.UserQueryRequest;
 import com.blank.imagecloud.models.dto.user.UserUpdateRequest;
 import com.blank.imagecloud.models.dto.user.UserPasswordUpdateRequest;
 import com.blank.imagecloud.models.entity.UserAccount;
+import com.blank.imagecloud.service.AuthService;
 import com.blank.imagecloud.service.ImageService;
 import com.blank.imagecloud.service.UserService;
-import com.blank.imagecloud.utils.CosUtils;
+import com.blank.imagecloud.utils.manager.CosManager;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.exception.CosClientException;
 import com.qcloud.cos.model.CannedAccessControlList;
@@ -33,8 +34,8 @@ import com.blank.imagecloud.models.vo.user.PublicUserSearchVo;
 import com.blank.imagecloud.models.vo.user.PublicUserVo;
 import com.blank.imagecloud.models.vo.user.UserAvatarUploadVo;
 import com.blank.imagecloud.models.vo.auth.RegisterVo;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -53,17 +55,41 @@ import java.util.Set;
 /** 实现账号创建、用户管理写入和用户资料查询。 */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class UserServiceImpl implements UserService {
     /** 用户搜索结果中每人展示的图片预览数量。 */
     private static final int SEARCH_PREVIEW_IMAGE_LIMIT = 3;
 
     private final UserAccountMapper userAccountMapper;
     private final PasswordEncoder passwordEncoder;
-    private final CosUtils cosUtils;
+    private final CosManager cosManager;
     private final COSClient cosClient;
     private final CosConfig cosConfig;
     private final ImageService imageService;
+    private final AuthService authService;
+
+    /**
+     * 注入用户服务依赖，图片预览和认证服务仅在使用时解析，避免形成构造器循环依赖。
+     * 显式标注构造器参数，确保 Lazy 注解作用于实际注入点。
+     *
+     * @param userAccountMapper 用户账号持久层
+     * @param passwordEncoder 密码编码器
+     * @param cosManager 图片上传及地址工具
+     * @param cosClient 对象存储客户端
+     * @param cosConfig 对象存储配置
+     * @param imageService 延迟解析的图片服务，用于用户搜索结果的图片预览
+     * @param authService 延迟解析的认证服务，修改密码、封禁或删除账号时清理刷新会话
+     */
+    public UserServiceImpl(UserAccountMapper userAccountMapper, PasswordEncoder passwordEncoder,
+                           CosManager cosManager, COSClient cosClient, CosConfig cosConfig,
+                           @Lazy ImageService imageService, @Lazy AuthService authService) {
+        this.userAccountMapper = userAccountMapper;
+        this.passwordEncoder = passwordEncoder;
+        this.cosManager = cosManager;
+        this.cosClient = cosClient;
+        this.cosConfig = cosConfig;
+        this.imageService = imageService;
+        this.authService = authService;
+    }
 
     /**
      * 上传公开原图和展示图，将两个固定地址返回给前端保存个人资料。
@@ -75,7 +101,7 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserAvatarUploadVo uploadOwnImage(Long userId, MultipartFile file) {
         ThrowUtils.throwIf(userId == null || userId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
-        var uploaded = cosUtils.uploadImage(file, "avatars/");
+        var uploaded = cosManager.uploadImage(file, "avatars/");
         String url = null;
         String originalUrl = null;
         try {
@@ -158,6 +184,8 @@ public class UserServiceImpl implements UserService {
                 .eq(UserAccount::getStatus, UserConstant.STATUS_ACTIVE)
                 .setSql("edit_time = CURRENT_TIMESTAMP(3)"));
         ThrowUtils.throwIf(updated != 1, ErrorCode.CONFLICT, "账号或密码已变化，请重试");
+        // 密码变更后让其他设备的刷新令牌立即失效，当前设备最多再使用访问令牌 15 分钟。
+        revokeSessionsQuietly(userId);
         log.info("User updated own password: userId={}", userId);
     }
 
@@ -170,6 +198,23 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserAccount findAccountForAuthentication(Long id) {
         return userAccountMapper.selectById(id);
+    }
+
+    /**
+     * 批量读取图片列表内嵌上传者摘要所需的公开资料，一次 IN 查询避免逐条读取。
+     *
+     * @param ids 需要读取的用户 ID，可为空
+     * @return 仅含 ID、昵称和头像地址的正常账号；已删除或禁用账号不会返回
+     */
+    @Override
+    public List<UserAccount> findPublicAccountsByIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return userAccountMapper.selectList(Wrappers.<UserAccount>lambdaQuery()
+                .select(UserAccount::getId, UserAccount::getDisplayName, UserAccount::getAvatarUrl)
+                .in(UserAccount::getId, ids)
+                .eq(UserAccount::getStatus, UserConstant.STATUS_ACTIVE));
     }
 
     /**
@@ -236,6 +281,10 @@ public class UserServiceImpl implements UserService {
         }
         int updated = userAccountMapper.update(changes, updateWrapper);
         ThrowUtils.throwIf(updated != 1, ErrorCode.RESOURCE_NOT_FOUND);
+        // 账号被禁用或状态变更后立即清空刷新会话，避免继续换取新的访问令牌。
+        if (request.getStatus() != null && !UserConstant.STATUS_ACTIVE.equals(request.getStatus())) {
+            revokeSessionsQuietly(id);
+        }
         log.info("Admin updated user: operatorId={}, userId={}", operatorId, id);
     }
 
@@ -250,7 +299,22 @@ public class UserServiceImpl implements UserService {
         validateAdminTarget(operatorId, id);
         int deleted = userAccountMapper.deleteById(id);
         ThrowUtils.throwIf(deleted == 0, ErrorCode.RESOURCE_NOT_FOUND);
+        // 账号删除后清空刷新会话，已签发的访问令牌最多在有效期内自然过期。
+        revokeSessionsQuietly(id);
         log.info("Admin deleted user: operatorId={}, userId={}", operatorId, id);
+    }
+
+    /**
+     * 尽力清理账号的全部刷新会话；Redis 异常只记录告警，不回滚已完成的数据库写入。
+     *
+     * @param userId 目标用户 ID
+     */
+    private void revokeSessionsQuietly(Long userId) {
+        try {
+            authService.revokeAllSessions(userId);
+        } catch (RuntimeException exception) {
+            log.warn("Failed to revoke refresh sessions after account change: userId={}", userId, exception);
+        }
     }
 
     /**

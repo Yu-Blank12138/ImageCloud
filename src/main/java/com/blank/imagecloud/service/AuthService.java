@@ -3,6 +3,7 @@ package com.blank.imagecloud.service;
 import com.blank.imagecloud.models.dto.auth.LoginRequest;
 import com.blank.imagecloud.models.dto.auth.RegisterRequest;
 import com.blank.imagecloud.models.vo.auth.LoginVo;
+import com.blank.imagecloud.models.vo.auth.RefreshVo;
 import com.blank.imagecloud.models.vo.user.LoginSessionVo;
 import com.blank.imagecloud.models.vo.auth.RegisterVo;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -29,6 +30,14 @@ public interface AuthService {
     LoginVo login(LoginRequest request);
 
     /**
+     * 校验刷新令牌并签发新的访问令牌，刷新令牌本身保持不变。
+     *
+     * @param refreshToken 登录时签发的刷新令牌原文
+     * @return 新访问令牌及最新用户资料
+     */
+    RefreshVo refresh(String refreshToken);
+
+    /**
      * 查询已通过 JWT 认证的操作者最新账号资料。
      *
      * @param userId 当前请求已验证的操作者 ID
@@ -43,4 +52,11 @@ public interface AuthService {
      * @param token 认证拦截器已验签的待撤销令牌
      */
     void logout(Jwt token);
+
+    /**
+     * 清空该账号的全部刷新会话，并让已签发的访问令牌尽快失效。
+     *
+     * @param userId 需要强制下线的用户 ID
+     */
+    void revokeAllSessions(Long userId);
 }

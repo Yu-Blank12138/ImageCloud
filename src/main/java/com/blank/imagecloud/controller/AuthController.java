@@ -4,11 +4,13 @@ import com.blank.imagecloud.common.ResultUtil;
 import com.blank.imagecloud.common.CurrentUserContext;
 import com.blank.imagecloud.constant.AuthConstant;
 import com.blank.imagecloud.models.dto.auth.LoginRequest;
+import com.blank.imagecloud.models.dto.auth.RefreshTokenRequest;
 import com.blank.imagecloud.models.dto.auth.RegisterRequest;
 import com.blank.imagecloud.response.Response;
 import com.blank.imagecloud.service.AuthService;
 import com.blank.imagecloud.models.vo.user.LoginSessionVo;
 import com.blank.imagecloud.models.vo.auth.LoginVo;
+import com.blank.imagecloud.models.vo.auth.RefreshVo;
 import com.blank.imagecloud.models.vo.auth.RegisterVo;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -68,6 +70,22 @@ public class AuthController {
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true, description = "业务码 200 表示成功，其余返回对应业务错误码。")
     public Response<LoginVo> login(@Valid @RequestBody LoginRequest request, HttpServletResponse response) {
         LoginVo result = authService.login(request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
+    }
+
+    /**
+     * 使用刷新令牌换取新的访问令牌，禁止缓存包含令牌的响应。
+     *
+     * @param request 登录时签发的刷新令牌
+     * @param response 用于设置缓存控制响应头的 Servlet 响应
+     * @return 新访问令牌、有效期和最新用户资料
+     */
+    @PostMapping(value = "/refresh", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "刷新访问令牌", description = "校验刷新令牌的白名单与账号状态，签发新的访问令牌，刷新令牌保持不变。")
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true, description = "业务码 200 表示成功，其余返回对应业务错误码。")
+    public Response<RefreshVo> refresh(@Valid @RequestBody RefreshTokenRequest request, HttpServletResponse response) {
+        RefreshVo result = authService.refresh(request.getRefreshToken());
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(result);
     }

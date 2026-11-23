@@ -2,6 +2,7 @@ package com.blank.imagecloud.models.dto.image;
 
 import com.blank.imagecloud.constant.ImageConstant;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -29,20 +30,28 @@ public class AdminImageUpdateRequest {
     @Schema(description = "目标图片 ID", example = "7", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long id;
 
-    /** 上传接口返回的原图 URL，后端据此读取 COS 图片属性。 */
+    /** 上传接口返回的原图 URL，与 imageMeta 成对提交；省略时保持原图片。 */
     @URL(protocol = "https")
     @Size(max = 2048)
     @Schema(description = "上传接口返回的 imageUrl，须指向项目图片存储路径，省略时保持原图片", format = "uri")
     private String imageUrl;
 
+    /**
+     * 上传接口返回的图片属性，提交 imageUrl 时必填。
+     * 服务端直接使用这些属性更新图片信息，不再回读对象存储。
+     */
+    @Valid
+    @Schema(description = "上传接口返回的图片属性，提交 imageUrl 时必填")
+    private ImageUploadMetaRequest imageMeta;
+
     /** 新的图片名称，空白表示保持原值。 */
     @Size(max = ImageConstant.NAME_MAX_LENGTH)
-    @Schema(description = "新的图片名称，省略或空白时保持原值，最多 16 个字符", example = "海边日落", nullable = true)
+    @Schema(description = "新的图片名称，省略或空白时保持原值，最多 64 个字符，中文最多 10 个字", example = "海边日落", nullable = true)
     private String name;
 
     /** 新的图片说明，空字符串表示清空。 */
     @Size(max = ImageConstant.DESCRIPTION_MAX_LENGTH)
-    @Schema(description = "新的图片说明，省略时保持原值，传空字符串表示清空，最多 128 个字符", nullable = true)
+    @Schema(description = "新的图片说明，省略时保持原值，传空字符串表示清空，最多 256 个字符", nullable = true)
     private String description;
 
     /** 新的大分类，空字符串表示清空。 */

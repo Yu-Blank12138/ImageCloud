@@ -41,7 +41,7 @@ const url = computed(() => props.targetId ? props.avatarUrl : avatarPreviewUrl.v
 }
 
 .avatar-trigger:focus-visible {
-  outline: 3px solid #628d76;
+  outline: 3px solid #067647;
   outline-offset: 3px;
 }
 
@@ -52,10 +52,10 @@ const url = computed(() => props.targetId ? props.avatarUrl : avatarPreviewUrl.v
   flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border: 1px solid #dce5d8;
+  border: 1px solid #c9ced8;
   border-radius: 50%;
-  background: #eaf0e4;
-  color: #315642;
+  background: #e8f0ff;
+  color: #2563eb;
   font-size: 0.85rem;
   overflow: hidden;
 }

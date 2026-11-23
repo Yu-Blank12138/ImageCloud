@@ -19,8 +19,8 @@ function retry() { failed.value = false; emit('retry') }
 </template>
 
 <style scoped>
-.image-preview { display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; background: #edf0e9; border-radius: 10px; }
+.image-preview { display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; background: #e8ebf0; border-radius: 10px; }
 img { width: 100%; height: 100%; object-fit: contain; }
-.placeholder { display: grid; gap: 8px; justify-items: center; color: #626f5e; font-size: .8rem; }
-button { padding: 6px 10px; border: 1px solid #b9c2b9; border-radius: 6px; background: white; color: #224c42; cursor: pointer; }
+.placeholder { display: grid; gap: 8px; justify-items: center; color: #5f6773; font-size: .8rem; }
+button { padding: 6px 10px; border: 1px solid #c9ced8; border-radius: 6px; background: white; color: #2563eb; cursor: pointer; }
 </style>

@@ -3,16 +3,24 @@ package com.blank.imagecloud.controller;
 import com.blank.imagecloud.annotation.AuthCheck;
 import com.blank.imagecloud.common.CurrentUserContext;
 import com.blank.imagecloud.common.ResultUtil;
+
 import com.blank.imagecloud.constant.PlatformRole;
 import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
-import com.blank.imagecloud.models.dto.image.AdminImageCreateRequest;
+import com.blank.imagecloud.models.dto.image.AdminImageImportRequest;
+import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
+import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
+import com.blank.imagecloud.models.vo.image.ImagePageVo;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
+import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
+import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
-import com.blank.imagecloud.models.vo.image.AdminImageUploadVo;
+import com.blank.imagecloud.models.vo.image.ImageUploadResultVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;
 import com.blank.imagecloud.models.vo.user.UserAvatarUploadVo;
 import com.blank.imagecloud.response.Response;
+import com.blank.imagecloud.service.BatchImageImportService;
 import com.blank.imagecloud.service.ImageService;
 import com.blank.imagecloud.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -38,9 +46,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * 统一提供用户头像和管理员图片管理接口。
+ * 统一提供用户头像、用户图片上传和管理员图片管理接口。
  * 用户侧接口绑定登录态，管理员侧接口额外要求管理员角色。
  */
 @Tag(name = "图片管理")
@@ -50,6 +59,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class ImageController {
     private final ImageService imageService;
     private final UserService userService;
+    private final BatchImageImportService batchImageImportService;
 
     /**
      * 返回指定用户当前头像的公开原图地址，供前端点击头像后加载。
@@ -88,41 +98,158 @@ public class ImageController {
     }
 
     /**
-     * 独立上传图片并返回预览地址，供后续新增或修改请求引用。
+     * 为登录用户及管理员共用上传入口，返回地址、图片属性及服务端签名。
      *
-     * @param file 图片文件，最多 20MB
-     * @param response 用于禁用上传结果缓存
-     * @return 原图和压缩图的预览 URL
+     * @param file 不超过 20MB 的图片文件
+     * @param response 用于设置上传响应的缓存策略
+     * @return 上传地址、图片属性和 signature
      */
-    @AuthCheck(PlatformRole.ADMIN)
-    @PostMapping(value = "/admin/uploads", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+    @PostMapping(value = "/uploads", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "管理员独立上传图片", description = "上传图片并返回可复用的访问地址，最多 20MB。",
+    @Operation(summary = "共用图片上传", description = "登录用户和管理员共用，上传 file 后，将 imageUrl、图片属性和 signature 用于各自创建图片。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
-    @ApiResponse(responseCode = "200", useReturnTypeSchema = true, description = "业务码 200 表示成功，其余返回对应业务错误码。")
-    public Response<AdminImageUploadVo> uploadImage(
-            @Parameter(description = "图片文件", required = true, schema = @Schema(type = "string", format = "binary"))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 成功，4000/4001 参数无效，4010/4012 登录态无效，4130 文件过大，4150 格式不支持，5030 云服务不可用。")
+    public Response<ImageUploadResultVo> uploadImage(
+            @Parameter(description = "图片文件，最多 20MB", required = true, schema = @Schema(type = "string", format = "binary"))
             @RequestPart("file") MultipartFile file, HttpServletResponse response) {
-        AdminImageUploadVo uploaded = imageService.uploadByAdmin(CurrentUserContext.requireUserId(), file);
+        ImageUploadResultVo uploaded = imageService.uploadImage(CurrentUserContext.requireUserId(), file);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(uploaded);
     }
 
     /**
-     * 使用已上传图片的 URL 和 JSON 元数据创建图片记录。
+     * user上传图片记录
      *
-     * @param request 图片元数据及上传接口返回的 imageUrl
+     * @param request 图片信息，imageMeta 与 signature 须对应本用户的上传结果
+     * @return 表示保存成功的业务响应
+     */
+    @PostMapping(value = "/create", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "用户创建待审核图片",
+            description = "提交 imageUrl、imageMeta、signature 与图片名称等信息，审核状态固定为 0，审核人及审核时间为空。"
+                    + "spaceId 省略或为 null 表示无所属空间，提供时保存为图片所属空间 ID。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 成功，4000/4001 参数或上传签名无效，4010/4012 登录态无效。")
+    public Response<Void> createUserImage(@Valid @RequestBody ImageCreateRequest request) {
+        imageService.createByUser(CurrentUserContext.requireUserId(), request);
+        return ResultUtil.ok();
+    }
+
+    /**
+     * 用户局部更新本人上传的图片，保存后重新进入待审核。
+     *
+     * @param request 携带目标图片 ID 与本次提交字段，至少包含一个非空值字段
+     * @return 表示更新成功的业务响应
+     */
+    @PatchMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "用户局部更新图片",
+            description = "仅能修改本人上传的图片，局部更新元数据，可携带上传签名替换图片；"
+                    + "保存后审核状态重置为 0，审核信息、审核人和审核时间清空。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功，4000/4001 参数或上传签名无效，4010/4012 登录态无效，4030 非本人图片，4040 图片不存在。")
+    public Response<Void> updateUserImage(@Valid @RequestBody UserImageUpdateRequest request) {
+        imageService.updateByUser(CurrentUserContext.requireUserId(), request);
+        return ResultUtil.ok();
+    }
+
+    /**
+     * 删除本人上传的图片。
+     *
+     * @param id 目标图片 ID
+     * @return 表示删除成功的业务响应
+     */
+    @DeleteMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "用户删除本人图片",
+            description = "仅能删除本人上传的图片，按 ID 逻辑删除记录，对象存储中的文件保留。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功，4001 参数无效，4010/4012 登录态无效，4030 非本人图片，4040 图片不存在。")
+    public Response<Void> deleteUserImage(@Parameter(description = "目标图片 ID", example = "7")
+                                          @PathVariable("id") Long id) {
+        imageService.deleteByUser(CurrentUserContext.requireUserId(), id);
+        return ResultUtil.ok();
+    }
+
+    /**
+     * 校验共用上传接口返回的签名，创建审核通过的管理员图片记录。
+     *
+     * @param request 图片元数据及上传接口返回的 imageUrl、imageMeta 和 signature
      * @return 表示创建成功的业务响应
      */
     @AuthCheck(PlatformRole.ADMIN)
-    @PostMapping(value = "/admin", consumes = MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(value = "/admin/create", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "管理员添加图片", description = "使用已上传图片的 URL 创建图片记录，审核直接通过。",
+    @Operation(summary = "管理员添加图片", description = "提交共用上传接口返回的 imageUrl、imageMeta、signature，验签后创建图片，审核直接通过。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true, description = "业务码 200 表示成功，其余返回对应业务错误码。")
-    public Response<Void> createImage(@Valid @RequestBody AdminImageCreateRequest request) {
+    public Response<Void> createAdminImage(@Valid @RequestBody ImageCreateRequest request) {
         imageService.createByAdmin(CurrentUserContext.requireUserId(), request);
         return ResultUtil.ok();
+    }
+
+    /**
+     * 按关键词批量抓取 Unsplash 免费图片并入库，抓取与入库进度通过 SSE 推送。
+     *
+     * @param request 搜索关键词与本次导入数量
+     * @return 推送 progress 与 done 事件的 SSE 连接
+     */
+    @AuthCheck(PlatformRole.ADMIN)
+    @PostMapping(value = "/admin/import", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "管理员批量导入 Unsplash 图片",
+            description = "按关键词抓取免费图片并入库，progress 事件推送百分比，done 事件返回成功与失败数量；"
+                    + "同一管理员同时只允许一个导入任务，重复提交返回冲突。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", description = "SSE 流；进度与结果以 progress、done、error 事件返回。")
+    public SseEmitter importImages(@Valid @RequestBody AdminImageImportRequest request) {
+        return batchImageImportService.importFromUnsplash(CurrentUserContext.requireUserId(), request);
+    }
+
+    /**
+     * 按条件分页返回用户可见的已审核图片，管理字段不进入响应。
+     *
+     * @param request JSON 筛选条件及分页参数
+     * @param response 用于禁止缓存因用户权益不同而变化的结果
+     * @return 图片列表、可见总数及分页参数的业务响应
+     */
+    @PostMapping(value = "/search", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "用户条件查询图片", description = "仅返回审核通过且符合当前用户 VIP 权益的图片。"
+            + "空间条件使用 spaceName，空间服务接入前提交非空名称返回 5030。"
+            + "不支持图片 ID、空间 ID、上传者 ID、上传者昵称或账号筛选。"
+            + "所有条件同时生效，分类及格式精确匹配，标签全部匹配，默认按图片 ID 倒序。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 参数无效；5030 空间名称筛选尚未接入；登录态无效时返回认证错误码。")
+    public Response<ImagePageVo> searchImages(@Valid @RequestBody ImageQueryRequest request,
+                                              HttpServletResponse response) {
+        ImagePageVo result = imageService.pageImages(CurrentUserContext.requireUserId(), request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
+    }
+
+    /**
+     * 分页查询当前登录用户自己上传的图片，包含待审核、已通过和未通过记录。
+     *
+     * @param request 名称、分类、审核状态与分页参数
+     * @param response 用于禁止缓存随审核状态变化的个人结果
+     * @return 本人图片列表、总数及分页参数的业务响应
+     */
+    @PostMapping(value = "/mine", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "查询我上传的图片",
+            description = "仅返回当前登录用户上传的图片，包含待审核、已通过和未通过记录；"
+                    + "可按名称片段、分类、审核状态筛选，按图片 ID 倒序。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 参数无效；登录态无效时返回认证错误码。")
+    public Response<MyImagePageVo> pageMyImages(@Valid @RequestBody MyImageQueryRequest request,
+                                                HttpServletResponse response) {
+        MyImagePageVo result = imageService.pageMyImages(CurrentUserContext.requireUserId(), request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
     }
 
     /**
@@ -170,13 +297,14 @@ public class ImageController {
      */
     @AuthCheck(PlatformRole.ADMIN)
     @GetMapping(value = "/admin", produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "管理员分页查询图片", description = "按条件分页查询图片，结果按图片 ID 倒序。",
+    @Operation(summary = "管理员分页查询图片",
+            description = "按条件分页查询图片，默认按图片 ID 倒序；shuffle 为 true 时由服务端按当前管理员打散顺序。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true, description = "业务码 200 表示成功，其余返回对应业务错误码。")
     public Response<AdminImagePageVo> pageImages(
             @Valid @ModelAttribute @ParameterObject AdminImageQueryRequest request,
             HttpServletResponse response) {
-        AdminImagePageVo pageResult = imageService.pageAdminImages(request);
+        AdminImagePageVo pageResult = imageService.pageAdminImages(CurrentUserContext.requireUserId(), request);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(pageResult);
     }

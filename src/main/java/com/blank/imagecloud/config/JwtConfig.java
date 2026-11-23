@@ -9,6 +9,7 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.security.converter.RsaKeyConverters;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
@@ -58,6 +59,9 @@ public class JwtConfig {
         if (properties.getAccessTokenTtl().toSeconds() < 1) {
             throw new IllegalArgumentException("JWT access-token-ttl must be at least one second");
         }
+        if (properties.getRefreshTokenTtl().toSeconds() < 1) {
+            throw new IllegalArgumentException("JWT refresh-token-ttl must be at least one second");
+        }
         return new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(jwtSigningKey)));
     }
 
@@ -70,15 +74,46 @@ public class JwtConfig {
      * @throws JOSEException 公钥无法转换时抛出
      */
     @Bean
+    @Primary
     public JwtDecoder jwtDecoder(RSAKey jwtSigningKey, JwtProperties properties) throws JOSEException {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(jwtSigningKey.toRSAPublicKey())
-                .signatureAlgorithm(SignatureAlgorithm.RS256)
-                .build();
+        NimbusJwtDecoder decoder = createDecoder(jwtSigningKey);
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 new JwtIssuerValidator(properties.getIssuer()),
                 new JwtAudienceValidator(properties.getAudience()),
                 new JwtTimestampValidator(Duration.ZERO),
                 JwtUtil::validateAccessTokenClaims));
         return decoder;
+    }
+
+    /**
+     * 配置刷新令牌专用解码器，受众与访问令牌隔离，只能用于换取新的访问令牌。
+     *
+     * @param jwtSigningKey 用于取得验签公钥的 RSA 密钥对
+     * @param properties 此服务要求的签发者和刷新受众配置
+     * @return 只接受刷新令牌声明的 JWT 解码器
+     * @throws JOSEException 公钥无法转换时抛出
+     */
+    @Bean
+    public JwtDecoder refreshJwtDecoder(RSAKey jwtSigningKey, JwtProperties properties) throws JOSEException {
+        NimbusJwtDecoder decoder = createDecoder(jwtSigningKey);
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                new JwtIssuerValidator(properties.getIssuer()),
+                new JwtAudienceValidator(properties.getRefreshAudience()),
+                new JwtTimestampValidator(Duration.ZERO),
+                JwtUtil::validateRefreshTokenClaims));
+        return decoder;
+    }
+
+    /**
+     * 创建使用本服务公钥和 RS256 算法的通用解码器。
+     *
+     * @param jwtSigningKey 用于取得验签公钥的 RSA 密钥对
+     * @return 尚未设置声明校验器的解码器
+     * @throws JOSEException 公钥无法转换时抛出
+     */
+    private NimbusJwtDecoder createDecoder(RSAKey jwtSigningKey) throws JOSEException {
+        return NimbusJwtDecoder.withPublicKey(jwtSigningKey.toRSAPublicKey())
+                .signatureAlgorithm(SignatureAlgorithm.RS256)
+                .build();
     }
 }

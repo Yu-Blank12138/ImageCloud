@@ -4,6 +4,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { getActiveSession, logoutSession } from '../auth/session'
 import AccountAvatar from '../components/AccountAvatar.vue'
 import { searchPublicUsers, type PublicUserSummary } from '../profile/api'
+import { normalizeBusinessDate } from '../utils/time'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,12 +30,26 @@ const showProfileLookup = computed(() => ['profile', 'public-profile'].includes(
 // 所有登录后页面共用布局，导航权限取自守卫已验证的会话。
 const user = computed(() => getActiveSession()?.user)
 const displayName = computed(() => user.value?.displayName || user.value?.account || '我的账号')
+// 账号菜单中的身份展示直接取自会话：VIP 到期时间按业务日期展示，不做时区换算。
+const roleLabel = computed(() => {
+  const role = user.value?.platformRole
+  if (role === 'ADMIN') return '管理员'
+  if (role === 'VIP') return 'VIP 会员'
+  return '普通用户'
+})
+const vipExpiryText = computed(() => {
+  if (user.value?.platformRole !== 'VIP') return ''
+  const expires = user.value.vipExpiresAt
+  if (!expires) return '未设置有效期'
+  const date = normalizeBusinessDate(expires) ?? expires.slice(0, 10)
+  return user.value.vipActive ? `有效期至 ${date}` : `已于 ${date} 到期`
+})
 const groups = computed(() => [
   { title: '发现', links: [{ name: 'explore', label: '公共图库', icon: 'picture' }] },
-  { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }] },
+  { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }, { name: 'my-favorites', label: '我的收藏', icon: 'bookmark' }, { name: 'image-upload', label: '上传图片', icon: 'picture' }] },
   { title: '团队空间', links: [{ name: 'teams', label: '团队空间', icon: 'team' }] },
   ...(user.value?.platformRole === 'ADMIN'
-    ? [{ title: '管理', links: [{ name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }] }]
+    ? [{ title: '管理', links: [{ name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
     : []),
 ])
 
@@ -99,9 +114,10 @@ async function loadProfilePage(page: number, append: boolean) {
       ? [...profileResults.value, ...data.records.filter((item) => !profileResults.value.some((loaded) => loaded.id === item.id))]
       : data.records
     // 只有唯一匹配时直接进入该用户主页，避免多余的一次点击。
-    if (!append && data.total === 1 && data.records.length === 1) {
+    const onlyResult = data.records[0]
+    if (!append && data.total === 1 && data.records.length === 1 && onlyResult) {
       closeProfileResults()
-      await router.push({ name: 'public-profile', params: { id: data.records[0].id } })
+      await router.push({ name: 'public-profile', params: { id: onlyResult.id } })
     }
   } catch (failure) {
     if (controller.signal.aborted) return
@@ -196,6 +212,16 @@ function onProfileResultsScroll(event: Event) {
               <RouterLink class="popover-profile" :to="{ name: 'profile' }">查看个人资料</RouterLink>
             </div>
             <RouterLink class="account-link" :to="{ name: 'account-settings' }">账户设置</RouterLink>
+            <div class="account-identity">
+              <p class="identity-label">身份</p>
+              <div class="identity-body">
+                <p class="identity-role"
+                  :class="{ 'is-vip': user?.platformRole === 'VIP', 'is-admin': user?.platformRole === 'ADMIN' }">
+                  <span class="role-dot" aria-hidden="true"></span>{{ roleLabel }}
+                </p>
+                <p v-if="vipExpiryText" class="identity-expiry">{{ vipExpiryText }}</p>
+              </div>
+            </div>
             <button type="button" :disabled="pending" @click="logout">{{ pending ? '正在退出…' : `退出登录 @${user?.account ?? ''}` }}</button>
             <p v-if="error" class="logout-error" role="alert">{{ error }}</p>
           </div>
@@ -221,7 +247,14 @@ function onProfileResultsScroll(event: Event) {
         <span aria-hidden="true">{{ collapsed ? '»' : '«' }}</span><span class="nav-label">收起导航</span>
       </button>
     </aside>
-    <main id="workspace-content" class="workspace-content" tabindex="-1" :inert="mobileOpen"><RouterView /></main>
+    <main id="workspace-content" class="workspace-content" tabindex="-1" :inert="mobileOpen">
+      <!-- 图库保留组件实例，从详情返回时无需重新挂载和重复请求。 -->
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :include="['GalleryView', 'MyImagesView']">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
+    </main>
   </div>
 </template>
 
@@ -230,7 +263,7 @@ function onProfileResultsScroll(event: Event) {
   --sidebar-width: 220px;
   --topbar-height: 76px;
   min-height: 100svh;
-  background: #f9faf7;
+  background: #f7f8fa;
 }
 
 .app-layout.collapsed {
@@ -244,7 +277,7 @@ function onProfileResultsScroll(event: Event) {
   left: 16px;
   padding: 12px;
   background: white;
-  color: #224c42;
+  color: #2563eb;
 }
 
 .skip-link:focus {
@@ -258,7 +291,7 @@ function onProfileResultsScroll(event: Event) {
   display: flex;
   align-items: center;
   height: var(--topbar-height);
-  border-bottom: 1px solid #e4e8df;
+  border-bottom: 1px solid #e3e6ec;
   background: #fff;
 }
 
@@ -274,7 +307,7 @@ function onProfileResultsScroll(event: Event) {
   align-items: center;
   gap: 10px;
   text-decoration: none;
-  color: #183d31;
+  color: #111318;
   font-size: 1.14rem;
   font-weight: 750;
   letter-spacing: -0.05em;
@@ -303,16 +336,16 @@ function onProfileResultsScroll(event: Event) {
   gap: 14px;
   white-space: nowrap;
   font-size: 0.8rem;
-  color: #7c877f;
+  color: #5f6773;
 }
 
 .breadcrumb strong {
-  color: #46564b;
+  color: #3a404b;
   font-weight: 500;
 }
 
 .breadcrumb > span {
-  color: #c9cfc6;
+  color: #c9ced8;
 }
 
 .search-placeholder {
@@ -322,8 +355,8 @@ function onProfileResultsScroll(event: Event) {
   width: min(45vw, 440px);
   padding: 9px 16px;
   border-radius: 9px;
-  background: #f4f6f1;
-  color: #738276;
+  background: #f1f3f7;
+  color: #5f6773;
 }
 
 .search-placeholder > span {
@@ -342,7 +375,7 @@ function onProfileResultsScroll(event: Event) {
 }
 
 .search-placeholder input::placeholder {
-  color: #89958a;
+  color: #858d9a;
   opacity: 1;
 }
 
@@ -360,8 +393,8 @@ function onProfileResultsScroll(event: Event) {
   left: var(--sidebar-width);
   overflow: auto;
   padding: 28px 32px 40px;
-  border-top: 1px solid #e4e8df;
-  background: #f9faf7;
+  border-top: 1px solid #e3e6ec;
+  background: #f7f8fa;
   overscroll-behavior: contain;
 }
 
@@ -379,7 +412,7 @@ function onProfileResultsScroll(event: Event) {
   gap: 12px;
   align-content: start;
   padding: 16px;
-  border: 1px solid #e7eae4;
+  border: 1px solid #e3e6ec;
   border-radius: 12px;
   background: #fff;
 }
@@ -399,10 +432,10 @@ function onProfileResultsScroll(event: Event) {
   width: 44px;
   height: 44px;
   overflow: hidden;
-  border: 1px solid #dce5d8;
+  border: 1px solid #c9ced8;
   border-radius: 50%;
-  background: #eaf0e4;
-  color: #315642;
+  background: #e8f0ff;
+  color: #2563eb;
   font-size: 1rem;
   font-weight: 600;
 }
@@ -434,7 +467,7 @@ function onProfileResultsScroll(event: Event) {
 
 .result-account {
   margin: 2px 0 0;
-  color: #7a857b;
+  color: #5f6773;
   font-size: 0.78rem;
 }
 
@@ -450,7 +483,7 @@ function onProfileResultsScroll(event: Event) {
   width: 100%;
   aspect-ratio: 4 / 3;
   border-radius: 6px;
-  background: #f1f3ef;
+  background: #f1f3f7;
 }
 
 .result-gallery img {
@@ -460,28 +493,28 @@ function onProfileResultsScroll(event: Event) {
 .result-link {
   display: block;
   padding: 9px 10px;
-  border: 1px solid #dce3d7;
+  border: 1px solid #c9ced8;
   border-radius: 9px;
-  color: #245443;
+  color: #2563eb;
   font-size: 0.82rem;
   text-align: center;
   text-decoration: none;
 }
 
 .result-link:hover {
-  background: #f3f6ef;
+  background: #f1f3f7;
 }
 
 .results-status {
   margin: 0;
   padding: 12px 6px;
-  color: #6d7972;
+  color: #5f6773;
   font-size: 0.85rem;
   text-align: center;
 }
 
 .results-status.is-error {
-  color: #862a2b;
+  color: #b42318;
 }
 
 .account-controls {
@@ -521,7 +554,7 @@ function onProfileResultsScroll(event: Event) {
 }
 
 .chevron {
-  color: #7f8a80;
+  color: #858d9a;
 }
 
 .account-popover {
@@ -530,7 +563,7 @@ function onProfileResultsScroll(event: Event) {
   top: 54px;
   width: 268px;
   overflow: hidden;
-  border: 1px solid #e3e6e2;
+  border: 1px solid #e3e6ec;
   border-radius: 16px;
   background: #fff;
   box-shadow: 0 18px 48px rgb(24 61 49 / 12%), 0 2px 8px rgb(24 61 49 / 6%);
@@ -560,13 +593,13 @@ function onProfileResultsScroll(event: Event) {
 
 .popover-profile {
   margin-top: 4px;
-  color: #6d7972;
+  color: #5f6773;
   font-size: 0.9rem;
   text-decoration: none;
 }
 
 .popover-profile:hover {
-  color: #234b38;
+  color: #2563eb;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -578,9 +611,9 @@ function onProfileResultsScroll(event: Event) {
   width: 100%;
   padding: 16px 22px;
   border: 0;
-  border-top: 1px solid #edf0ec;
+  border-top: 1px solid #eef0f4;
   background: transparent;
-  color: #1f2b26;
+  color: #111318;
   font: inherit;
   font-size: 0.95rem;
   text-align: left;
@@ -590,7 +623,57 @@ function onProfileResultsScroll(event: Event) {
 
 .account-link:hover,
 .account-popover button:hover:not(:disabled) {
-  background: #f5f7f3;
+  background: #f1f3f7;
+}
+
+/* 账号菜单中的身份行：与上下菜单项同高，右对齐呈现身份与有效期。 */
+.account-identity {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 22px;
+  border-top: 1px solid #eef0f4;
+}
+
+.identity-label {
+  color: #858d9a;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.identity-body {
+  display: grid;
+  gap: 3px;
+  justify-items: end;
+  text-align: right;
+}
+
+.identity-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #111318;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.role-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #b6bcc6;
+}
+
+.identity-role.is-vip .role-dot { background: #b98a2e; }
+.identity-role.is-admin .role-dot { background: #2f5bea; }
+
+.identity-expiry {
+  color: #858d9a;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .account-popover button:disabled {
@@ -600,8 +683,8 @@ function onProfileResultsScroll(event: Event) {
 
 .account-popover .logout-error {
   padding: 12px 22px;
-  border-top: 1px solid #edf0ec;
-  color: #862a2b;
+  border-top: 1px solid #eef0f4;
+  color: #b42318;
   font-size: 0.8rem;
 }
 
@@ -615,8 +698,8 @@ function onProfileResultsScroll(event: Event) {
   flex-direction: column;
   width: var(--sidebar-width);
   padding: 32px 16px 20px;
-  border-right: 1px solid #e4e8df;
-  background: #f4f6ef;
+  border-right: 1px solid #e3e6ec;
+  background: #f1f3f7;
 }
 
 .nav-group + .nav-group {
@@ -626,7 +709,7 @@ function onProfileResultsScroll(event: Event) {
 .nav-heading {
   margin: 0 14px 12px;
   font-size: 0.7rem;
-  color: #8a9587;
+  color: #858d9a;
 }
 
 .nav-link {
@@ -637,18 +720,18 @@ function onProfileResultsScroll(event: Event) {
   padding: 11px 14px;
   border-radius: 8px;
   text-decoration: none;
-  color: #5d6e60;
+  color: #5f6773;
   font-size: 0.85rem;
 }
 
 .nav-link:hover {
-  background: #e9eee2;
-  color: #245443;
+  background: #e8f0ff;
+  color: #2563eb;
 }
 
 .nav-link.router-link-exact-active {
-  color: #224e35;
-  background: #e0e9d7;
+  color: #2563eb;
+  background: #e8f0ff;
   font-weight: 600;
 }
 
@@ -699,6 +782,28 @@ function onProfileResultsScroll(event: Event) {
   border-top: 1.5px solid currentColor;
 }
 
+/* 收藏图标：书签外框加底部斜切凹口，与收藏动作对应。 */
+.bookmark::before {
+  content: '';
+  position: absolute;
+  inset: 1px 2px 3px;
+  border: 1.5px solid currentColor;
+  border-bottom: 0;
+  border-radius: 2px 2px 0 0;
+}
+
+.bookmark::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: 8px;
+  height: 8px;
+  border-top: 1.5px solid currentColor;
+  border-left: 1.5px solid currentColor;
+  transform: translateX(-50%) rotate(45deg);
+}
+
 .team {
   border: 1.5px solid currentColor;
   border-radius: 3px;
@@ -727,7 +832,7 @@ function onProfileResultsScroll(event: Event) {
   left: 3px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
-  box-shadow: 5px 1px 0 -1px #f4f6ef, 6px 1px 0 0 currentColor;
+  box-shadow: 5px 1px 0 -1px #f1f3f7, 6px 1px 0 0 currentColor;
 }
 
 .users::after {
@@ -741,6 +846,24 @@ function onProfileResultsScroll(event: Event) {
   border-radius: 8px 8px 3px 3px;
 }
 
+/* 审核图标：圆圈内一个对勾，与管理区的审核动作对应。 */
+.audit {
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.audit::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  width: 7px;
+  height: 4px;
+  border-left: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
 .collapse-button {
   display: flex;
   align-items: center;
@@ -749,7 +872,7 @@ function onProfileResultsScroll(event: Event) {
   padding: 12px 14px;
   border: 0;
   background: transparent;
-  color: #788774;
+  color: #5f6773;
   font: inherit;
   font-size: 0.8rem;
   cursor: pointer;
@@ -782,7 +905,7 @@ function onProfileResultsScroll(event: Event) {
 }
 
 :is(button, a, summary):focus-visible {
-  outline: 2px solid #3d7255;
+  outline: 2px solid #2563eb;
   outline-offset: 3px;
 }
 
@@ -827,7 +950,7 @@ function onProfileResultsScroll(event: Event) {
     padding: 6px;
     border: 0;
     background: none;
-    color: #34573c;
+    color: #2563eb;
     font-size: 20px;
     cursor: pointer;
   }
@@ -844,7 +967,7 @@ function onProfileResultsScroll(event: Event) {
     display: none;
     width: 220px;
     z-index: 30;
-    box-shadow: 15px 0 40px #183d3115;
+    box-shadow: 15px 0 40px #11131814;
   }
 
   .mobile-open .sidebar {
@@ -871,7 +994,7 @@ function onProfileResultsScroll(event: Event) {
     inset: var(--topbar-height) 0 0;
     z-index: 25;
     border: 0;
-    background: #183d3144;
+    background: #11131844;
   }
 
   .workspace-content {

@@ -33,11 +33,11 @@ const phoneMessage = computed(() => phoneError(props.draft.phoneNumber.trim()))
 .profile-fields { display: grid; gap: 24px; }
 .profile-fields > div { display: grid; gap: 8px; }
 label { font-size: .875rem; font-weight: 600; }
-input, select, textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 12px 14px; border: 1px solid #bac8ba; border-radius: 8px; background: #fcfdfb; color: #193d31; font: inherit; }
-input[aria-invalid='true'] { border-color: #b3574f; }
+input, select, textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 12px 14px; border: 1px solid #c9ced8; border-radius: 8px; background: #ffffff; color: #111318; font: inherit; }
+input[aria-invalid='true'] { border-color: #b42318; }
 /* 去掉原生贴边箭头，改用自定义 SVG 箭头，定位在离右边框 14px 处。 */
 select { appearance: none; padding-right: 34px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23626f5e' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 14px center; }
 textarea { resize: vertical; }
-small { color: #738276; line-height: 1.5; }
-.field-error { color: #a23c35; }
+small { color: #5f6773; line-height: 1.5; }
+.field-error { color: #b42318; }
 </style>

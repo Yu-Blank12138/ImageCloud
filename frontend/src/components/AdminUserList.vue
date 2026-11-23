@@ -189,7 +189,7 @@ function applyPageSize(event: Event) {
 .user-list {
   margin-bottom: 20px;
   padding: clamp(18px, 3vw, 28px);
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 12px;
   background: #fff;
 }
@@ -224,36 +224,45 @@ p {
 .size-form,
 .pagination,
 .hint {
-  color: #525f59;
+  color: #3a404b;
   font-size: 0.875rem;
 }
 
 .current-account {
   display: inline-block;
   margin-inline-start: 6px;
-  color: #365c52;
+  color: #2563eb;
   font-size: 0.75rem;
 }
 
 .table-user { display: flex; align-items: center; gap: 12px; }
-.table-avatar { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; background: #edf1e7; color: #637d58; font-weight: 500; }
+.table-avatar { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; background: #f1f3f7; color: #5f6773; font-weight: 500; }
 .table-user > div { white-space: nowrap; }
-.role-label { color: #64735c; font-size: 0.8rem; }
-.admin-role { padding: 4px 9px; border-radius: 5px; background: #eef3e8; color: #55753f; }
-.status-label { display: inline-flex; align-items: center; gap: 6px; color: #4d6a4c; white-space: nowrap; font-size: 0.8rem; }
-.status-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #7ea064; }
-.status-label.disabled { color: #8a9184; }
-.status-label.disabled::before { background: #bac0b3; }
+.role-label { color: #5f6773; font-size: 0.8rem; }
+.admin-role { padding: 4px 9px; border-radius: 5px; background: #e8f0ff; color: #2563eb; }
+.status-label { display: inline-flex; align-items: center; gap: 6px; color: #067647; white-space: nowrap; font-size: 0.8rem; }
+.status-label::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #067647; }
+.status-label.disabled { color: #858d9a; }
+.status-label.disabled::before { background: #c9ced8; }
 
 button,
 input {
   min-height: 40px;
   padding: 6px 10px;
-  border: 1px solid #b9c2b9;
-  border-radius: 8px;
-  color: #224c42;
-  background: #fdfdf9;
+  border: 1px solid #c9ced8;
+  border-radius: var(--control-radius);
+  color: #2563eb;
+  background: #ffffff;
   font: inherit;
+}
+
+button {
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--ink);
+  color: var(--ink);
 }
 
 input {
@@ -271,7 +280,7 @@ button:disabled {
 }
 
 :is(button, input):focus-visible {
-  outline: 2px solid #2e6154;
+  outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
 
@@ -287,24 +296,24 @@ table {
   font-size: 0.82rem;
 }
 
-.time-zone { margin-top: 7px; color: #7b8774; font-size: 0.75rem; font-weight: 400; }
+.time-zone { margin-top: 7px; color: #5f6773; font-size: 0.75rem; font-weight: 400; }
 
 th,
 td {
   padding: 16px 14px;
-  border-bottom: 1px solid #eef0e8;
+  border-bottom: 1px solid #eef0f4;
   text-align: left;
   overflow-wrap: anywhere;
 }
 
 thead {
-  background: #f7f8f4;
-  color: #8a9481;
+  background: #f1f3f7;
+  color: #858d9a;
 }
 
 thead th { padding-block: 13px; font-size: 0.75rem; font-weight: 500; }
 tbody th { font-weight: 500; }
-tbody tr:hover { background: #fcfdf9; }
+tbody tr:hover { background: #ffffff; }
 tbody .row-actions button { min-height: 30px; padding: 4px 7px; border: none; background: transparent; font-size: 0.8rem; font-weight: 500; }
 .pagination { padding-top: 12px; }
 
@@ -331,14 +340,14 @@ td:last-child .row-actions {
 }
 
 .notice {
-  color: #224c42;
-  background: #e6eee6;
+  color: #067647;
+  background: #ecfdf3;
 }
 
 .list-error,
 .delete-error {
-  color: #862a2b;
-  background: #fbeceb;
+  color: #b42318;
+  background: #fef3f2;
 }
 
 .list-error button {
@@ -347,16 +356,16 @@ td:last-child .row-actions {
 
 .danger,
 .delete-confirm {
-  color: #862a2b;
+  color: #b42318;
 }
 
 dialog {
   width: min(100% - 48px, 440px);
   padding: 24px;
-  border: 1px solid #d2d7cb;
+  border: 1px solid #c9ced8;
   border-radius: 16px;
-  color: #182925;
-  background: #fafaf5;
+  color: #111318;
+  background: #ffffff;
 }
 
 dialog::backdrop {
@@ -373,8 +382,8 @@ dialog p,
 }
 
 .delete-confirm {
-  border-color: #862a2b;
-  color: #fffdf3;
-  background: #862a2b;
+  border-color: #b42318;
+  color: #ffffff;
+  background: #b42318;
 }
 </style>

@@ -6,10 +6,12 @@ import { ensureSession, getActiveSession, invalidateSession } from '../auth/sess
 import { updatePassword, updateProfile, uploadPreview, type ProfileUpdate } from '../profile/api'
 import { avatarDraft, hasAvatarDraft, avatarError, refreshAvatar, setAvatarPreview } from '../profile/avatar'
 import AccountAvatar from '../components/AccountAvatar.vue'
+import PageHeader from '../components/PageHeader.vue'
 
 import ProfileFieldsForm from '../components/ProfileFieldsForm.vue'
 import AvatarCropDialog from '../components/AvatarCropDialog.vue'
 import { profileDraft, profileChanges, validateProfile } from '../profile/fields'
+import { useAutoDismiss } from '../utils/autoDismiss'
 
 const router = useRouter()
 const tab = ref<'profile' | 'password'>('profile')
@@ -22,6 +24,10 @@ const error = ref('')
 const profileMessage = ref('')
 const passwordMessage = ref('')
 const avatarMessage = ref('')
+// 保存成功提示展示 2 秒后自动消失。
+useAutoDismiss(profileMessage)
+useAutoDismiss(passwordMessage)
+useAutoDismiss(avatarMessage)
 const fileInput = ref<HTMLInputElement | null>(null)
 const cropFile = ref<File | null>(null)
 const lifetime = new AbortController()
@@ -58,7 +64,7 @@ async function uploadCropped(blob: Blob) {
   await run(async (token) => {
     const upload = await uploadPreview(new File([blob], name, { type: 'image/png' }), token, lifetime.signal)
     if (lifetime.signal.aborted) return
-    setAvatarPreview(upload, token)
+    setAvatarPreview(upload)
     avatarMessage.value = '头像已上传预览，请保存修改以更新账号头像。'
   })
 }
@@ -81,12 +87,13 @@ async function run(action: (token: string) => Promise<void>) {
   } finally { pending.value = false }
 }
 
-async function readProfile(token: string) {
+async function readProfile(userId: string | undefined) {
   // 强制刷新复用现有防回写逻辑，失败时保留已保存状态和令牌。
   const status = await ensureSession(true)
   if (lifetime.signal.aborted) return
   if (status === 'anonymous') { await router.replace({ name: 'login' }); return }
-  if (getActiveSession()?.accessToken !== token) return
+  // 令牌静默刷新不改变账号，仅切换账号后丢弃本次回读。
+  if (!userId || getActiveSession()?.user.id !== userId) return
   if (status !== 'active') throw new Error('资料已保存，暂时无法读取最新资料，请重新加载。')
   baseline.value = getActiveSession()?.user
   Object.assign(profile, profileDraft(baseline.value))
@@ -110,12 +117,13 @@ async function saveProfile() {
   if (avatarDraft.value) Object.assign(fields, avatarDraft.value)
   if (displayName.length > 12) { error.value = '昵称不能超过 12 个字符。'; return }
   if (Object.keys(fields).length === 0) { profileMessage.value = '没有可保存的改动。'; return }
+  const sessionUserId = getActiveSession()?.user.id
   await run(async (token) => {
     await updateProfile(fields, token, lifetime.signal)
     if (lifetime.signal.aborted) return
     needsRefresh.value = true
     profileMessage.value = '资料已保存。'
-    await readProfile(token)
+    await readProfile(sessionUserId)
     // 保存成功后回读完成，跳转回个人主页展示最新资料。
     if (!lifetime.signal.aborted && !needsRefresh.value) await router.push({ name: 'profile' })
   })
@@ -147,7 +155,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="settings-page">
-    <h1>账户设置</h1>
+    <PageHeader
+      title="账户设置" kicker="ACCOUNT" section="我的账号" watermark="账"
+      description="管理头像、个人资料与登录密码。"
+    />
     <nav class="settings-tabs" aria-label="账户设置分类">
       <button type="button" :class="{ active: tab === 'profile' }" :aria-current="tab === 'profile' ? 'page' : undefined" :disabled="pending" @click="selectTab('profile')">基本资料</button>
       <button type="button" :class="{ active: tab === 'password' }" :aria-current="tab === 'password' ? 'page' : undefined" :disabled="pending" @click="selectTab('password')">修改密码</button>
@@ -202,16 +213,11 @@ onBeforeUnmount(() => {
   padding: clamp(24px, 3.3vw, 48px);
 }
 
-h1 {
-  margin: 0 0 28px;
-  font-size: 1.65rem;
-}
-
 .settings-tabs {
   display: flex;
   gap: 28px;
   margin-bottom: 28px;
-  border-bottom: 1px solid #e1e6db;
+  border-bottom: 1px solid #e3e6ec;
 }
 
 .settings-tabs button {
@@ -220,12 +226,12 @@ h1 {
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: none;
-  color: #7b8774;
+  color: #5f6773;
 }
 
 .settings-tabs .active {
-  color: #224c42;
-  border-bottom-color: #224c42;
+  color: #2563eb;
+  border-bottom-color: #2563eb;
   font-weight: 600;
 }
 
@@ -233,7 +239,7 @@ h1 {
   max-width: 640px;
   margin: auto;
   padding: 32px;
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 12px;
   background: white;
 }
@@ -261,10 +267,10 @@ input, button {
   min-width: 0;
   min-height: 44px;
   padding: 10px 14px;
-  border: 1px solid #b9c2b9;
-  border-radius: 8px;
+  border: 1px solid #c9ced8;
+  border-radius: var(--control-radius);
   color: inherit;
-  background: #fdfdf9;
+  background: #ffffff;
   font: inherit;
   font-size: 0.875rem;
 }
@@ -275,6 +281,7 @@ input {
 
 button {
   cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
 }
 
 button:disabled {
@@ -283,7 +290,7 @@ button:disabled {
 }
 
 :is(input, button):focus-visible {
-  outline: 2px solid #3d7255;
+  outline: 2px solid #2563eb;
   outline-offset: 3px;
 }
 
@@ -299,7 +306,7 @@ button:disabled {
 
 .hint {
   margin: 5px 0 0;
-  color: #7b8774;
+  color: #5f6773;
   font-size: 0.8rem;
   line-height: 1.6;
 }
@@ -310,14 +317,19 @@ button:disabled {
   gap: 10px;
   margin-top: 28px;
   padding-top: 24px;
-  border-top: 1px solid #e1e6db;
+  border-top: 1px solid #e3e6ec;
 }
 
 .primary {
-  color: #fffdf3;
-  background: #365c52;
-  border-color: #365c52;
+  color: #ffffff;
+  background: var(--ink);
+  border-color: var(--ink);
   font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .success, .error {
@@ -329,13 +341,13 @@ button:disabled {
 }
 
 .success {
-  color: #224c42;
-  background: #e6eee6;
+  color: #067647;
+  background: #ecfdf3;
 }
 
 .error {
-  color: #862a2b;
-  background: #fbeceb;
+  color: #b42318;
+  background: #fef3f2;
 }
 
 @media (max-width: 600px) {

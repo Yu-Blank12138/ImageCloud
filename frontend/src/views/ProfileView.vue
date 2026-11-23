@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import { isInvalidSessionError } from '../auth/api'
 import AccountAvatar from '../components/AccountAvatar.vue'
+import PageHeader from '../components/PageHeader.vue'
 import { hasAvatarDraft, avatarError, refreshAvatar } from '../profile/avatar'
 import { fetchPublicProfile, UserNotFoundError, type PublicProfile } from '../profile/api'
 import { parseUserId } from '../admin/users'
@@ -40,14 +41,15 @@ async function loadPublic() {
   if (!id) { error.value = '请输入有效的用户 ID。'; return }
   const session = getActiveSession()
   if (!session) return
+  const sessionUserId = session.user.id
   const controller = new AbortController()
   request = controller
   loading.value = true
   try {
     const value = await fetchPublicProfile(id, session.accessToken, controller.signal)
-    if (current === generation && getActiveSession()?.accessToken === session.accessToken) other.value = value
+    if (current === generation && getActiveSession()?.user.id === sessionUserId) other.value = value
   } catch (failure) {
-    if (current !== generation || controller.signal.aborted || getActiveSession()?.accessToken !== session.accessToken) return
+    if (current !== generation || controller.signal.aborted || getActiveSession()?.user.id !== sessionUserId) return
     if (isInvalidSessionError(failure)) {
       if (invalidateSession(session.accessToken)) await router.replace({ name: 'login' })
     } else if (failure instanceof UserNotFoundError) {
@@ -67,13 +69,18 @@ watch(notFound, (shown) => {
   if (!shown && notFoundDialog.value?.open) notFoundDialog.value.close()
 }, { flush: 'post' })
 
-watch([publicId, () => getActiveSession()?.accessToken], loadPublic, { immediate: true })
+// 令牌静默刷新不重载资料，仅在目标用户或登录账号变化时重新查询。
+watch([publicId, () => getActiveSession()?.user.id], loadPublic, { immediate: true })
 onBeforeUnmount(() => { ++generation; request?.abort() })
 </script>
 
 <template>
   <section class="profile-page">
-    <h1>{{ publicId ? '用户主页' : '个人主页' }}</h1>
+    <PageHeader
+      :title="publicId ? '用户主页' : '个人主页'" kicker="PROFILE" watermark="人"
+      :section="String(route.meta.section ?? '')"
+      :description="publicId ? '查看公开的个人资料与作品。' : '查看并维护你的公开资料与作品。'"
+    />
     <p v-if="loading" role="status">正在加载用户资料…</p>
     <p v-if="error" role="alert">{{ error }} <button type="button" @click="loadPublic">重新加载</button></p>
     <div v-if="user" class="profile-card">
@@ -84,13 +91,12 @@ onBeforeUnmount(() => { ++generation; request?.abort() })
           <h2>{{ name }}</h2>
           <p v-if="user.account">@{{ user.account }}</p>
           <p v-if="!publicId && hasAvatarDraft">头像尚未保存，请到账户设置确认保存。</p>
-          <RouterLink v-if="!publicId" :to="{ name: 'account-settings' }">编辑资料</RouterLink>
         </div>
       </div>
       <dl class="profile-facts">
-        <div><dt>身份</dt><dd>{{ roleLabel }}</dd></div>
         <div><dt>性别</dt><dd>{{ user.gender === 1 ? '男' : user.gender === 2 ? '女' : '未设置' }}</dd></div>
         <div><dt>邮箱</dt><dd>{{ user.email || '未填写' }}</dd></div>
+        <div><dt>身份</dt><dd>{{ roleLabel }}</dd></div>
         <div><dt>出生年月</dt><dd>{{ user.birthMonth || '未填写' }}</dd></div>
       </dl>
     </div>
@@ -121,14 +127,14 @@ onBeforeUnmount(() => { ++generation; request?.abort() })
 dialog {
   width: min(360px, 86vw);
   padding: 28px;
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 14px;
   background: white;
-  box-shadow: 0 18px 50px #183d3126;
+  box-shadow: 0 18px 50px #11131826;
 }
 
 dialog::backdrop {
-  background: #183d3144;
+  background: #11131844;
 }
 
 dialog h2 {
@@ -148,27 +154,29 @@ dialog p {
 
 .dialog-actions button {
   padding: 10px 22px;
-  border: 1px solid #b9c2b9;
-  border-radius: 8px;
-  background: #f6f8f2;
-  color: #224c42;
+  border: 1px solid var(--ink);
+  border-radius: var(--control-radius);
+  background: var(--ink);
+  color: #ffffff;
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 
-h1 {
-  margin: 0 0 30px;
-  font-size: 1.65rem;
+.dialog-actions button:hover {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
-/* 主页信息卡：左侧头像与昵称，右侧身份、性别、邮箱和出生年月四列等宽展示。 */
+/* 主页信息卡：左侧头像与昵称，右侧两列展示，左列性别、身份，右列邮箱、出生年月。 */
 .profile-card {
   display: grid;
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
   align-items: center;
   gap: clamp(24px, 4vw, 56px);
   padding: 36px;
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 14px;
   background: white;
 }
@@ -185,16 +193,11 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.profile-identity a {
-  display: inline-block;
-  margin-top: 14px;
-}
-
 /* 个人简介单独成卡，位于信息卡下方。 */
 .profile-bio {
   margin-top: 24px;
   padding: 28px 36px;
-  border: 1px solid #e1e6db;
+  border: 1px solid #e3e6ec;
   border-radius: 14px;
   background: white;
 }
@@ -202,7 +205,7 @@ h1 {
 .profile-bio h3,
 .profile-facts dt {
   margin: 0;
-  color: #738276;
+  color: #5f6773;
   font-size: 0.85rem;
   font-weight: 400;
 }
@@ -215,8 +218,8 @@ h1 {
 
 .profile-facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 32px;
   margin: 0;
 }
 
@@ -229,7 +232,7 @@ h1 {
   margin: 0;
   overflow-wrap: anywhere;
   font-size: 0.875rem;
-  color: #1f2b26;
+  color: #111318;
 }
 
 h2 {
@@ -238,23 +241,14 @@ h2 {
 }
 
 p {
-  color: #7b8774;
+  color: #5f6773;
   font-size: 0.875rem;
-}
-
-a {
-  padding: 12px 18px;
-  border: 1px solid #b9c2b9;
-  border-radius: 8px;
-  color: #224c42;
-  text-decoration: none;
-  font-size: 0.85rem;
 }
 
 .works-title {
   margin-top: 36px;
   padding-bottom: 18px;
-  border-bottom: 1px solid #e1e6db;
+  border-bottom: 1px solid #e3e6ec;
   font-size: 1rem;
 }
 
@@ -266,7 +260,7 @@ a {
 }
 
 .works-placeholder span {
-  color: #7b8774;
+  color: #5f6773;
   font-size: 36px;
 }
 

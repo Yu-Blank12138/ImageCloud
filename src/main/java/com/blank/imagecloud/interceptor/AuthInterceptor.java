@@ -4,6 +4,8 @@ import com.blank.imagecloud.common.CurrentUserContext;
 import com.blank.imagecloud.common.ThrowUtils;
 import com.blank.imagecloud.constant.AuthConstant;
 import com.blank.imagecloud.exception.ErrorCode;
+import com.blank.imagecloud.utils.JwtUtil;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +21,8 @@ import org.springframework.web.cors.CorsUtils;
 import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 import java.util.Enumeration;
+import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -33,6 +37,8 @@ public class AuthInterceptor implements AsyncHandlerInterceptor {
 
     /**
      * 验证请求令牌并绑定操作者，跨域预检直接交由 MVC 处理。
+     * 异步请求结束后的 ASYNC dispatch 只做响应收尾，初始 dispatch 已完成鉴权，
+     * 此时请求头仍是旧令牌，直接放行以免收尾阶段抛出访问令牌无效。
      *
      * @param request 当前 HTTP 请求
      * @param response 当前 HTTP 响应
@@ -43,6 +49,12 @@ public class AuthInterceptor implements AsyncHandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         CurrentUserContext.clear();
 
+        // 仅放行已完成初始鉴权的异步收尾 dispatch，未鉴权请求仍走完整校验。
+        if (DispatcherType.ASYNC.equals(request.getDispatcherType())
+                && request.getAttribute(AuthConstant.CURRENT_TOKEN_ATTRIBUTE) != null) {
+            return true;
+        }
+
         // 跨域预检交由现有 CORS 配置处理。
         if (CorsUtils.isPreFlightRequest(request)) {
             return true;
@@ -50,7 +62,7 @@ public class AuthInterceptor implements AsyncHandlerInterceptor {
 
         Jwt token = verifyToken(request);
         Long userId = Long.valueOf(token.getSubject());
-        verifyNotRevoked(token.getId());
+        verifyNotRevoked(token.getId(), token.getClaimAsString(JwtUtil.PARENT_REFRESH_CLAIM));
         // 会话查询和注销读取已验证令牌，具体账号资料由业务流程查询。
         request.setAttribute(AuthConstant.CURRENT_TOKEN_ATTRIBUTE, token);
         CurrentUserContext.setUserId(userId);
@@ -79,19 +91,24 @@ public class AuthInterceptor implements AsyncHandlerInterceptor {
     }
 
     /**
-     * 确认令牌没有被撤销。Redis 结果无法确认时拒绝请求。
+     * 确认访问令牌自身及其所属刷新会话都没有被撤销。Redis 结果无法确认时拒绝请求。
      *
      * @param tokenId 已验证 JWT 的 jti
+     * @param refreshTokenId 签发该访问令牌的刷新令牌 jti，历史令牌可能为空
      */
-    private void verifyNotRevoked(String tokenId) {
-        Boolean revoked = null;
+    private void verifyNotRevoked(String tokenId, String refreshTokenId) {
+        List<String> keys = StringUtils.hasText(refreshTokenId)
+                ? List.of(AuthConstant.REVOKED_TOKEN_KEY_PREFIX + tokenId,
+                          AuthConstant.REVOKED_TOKEN_KEY_PREFIX + refreshTokenId)
+                : List.of(AuthConstant.REVOKED_TOKEN_KEY_PREFIX + tokenId);
+        List<String> revoked = null;
         try {
-            revoked = redisTemplate.hasKey(AuthConstant.REVOKED_TOKEN_KEY_PREFIX + tokenId);
+            revoked = redisTemplate.opsForValue().multiGet(keys);
         } catch (DataAccessException ignored) {
             // 将撤销记录查询失败交给统一业务异常处理。
         }
         ThrowUtils.throwIf(revoked == null, ErrorCode.SERVICE_UNAVAILABLE);
-        ThrowUtils.throwIf(Boolean.TRUE.equals(revoked), ErrorCode.INVALID_ACCESS_TOKEN);
+        ThrowUtils.throwIf(revoked.stream().anyMatch(Objects::nonNull), ErrorCode.INVALID_ACCESS_TOKEN);
     }
 
     /**

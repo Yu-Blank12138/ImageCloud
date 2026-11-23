@@ -9,6 +9,7 @@ public enum ErrorCode {
     AUTHENTICATION_REQUIRED(4010, "缺少访问令牌"),
     INVALID_CREDENTIALS(4011, "登录凭据错误"),
     INVALID_ACCESS_TOKEN(4012, "访问令牌无效"),
+    ACCOUNT_DISABLED(4013, "当前账户封禁中"),
     ACCESS_DENIED(4030, "权限不足"),
     RESOURCE_NOT_FOUND(4040, "资源不存在"),
     METHOD_NOT_ALLOWED(4050, "请求方法不受支持"),

@@ -61,8 +61,8 @@ public class AdminImageVo {
     @Schema(description = "VIP 查看限制，0 无限制，1 仅有效 VIP 可查看")
     Integer vipOnly;
 
-    @Schema(description = "点赞数落库快照")
-    Integer likeCount;
+    @Schema(description = "图片浏览量")
+    Integer viewCount;
 
     @Schema(description = "审核状态，0 未审核，1 通过，2 不通过", allowableValues = {"0", "1", "2"})
     Integer auditStatus;

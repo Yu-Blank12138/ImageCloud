@@ -8,7 +8,7 @@ import com.blank.imagecloud.exception.ErrorCode;
 import com.blank.imagecloud.mapper.UserAccountMapper;
 import com.blank.imagecloud.models.entity.UserAccount;
 import com.blank.imagecloud.models.vo.image.ImageUploadVo;
-import com.blank.imagecloud.utils.CosUtils;
+import com.blank.imagecloud.utils.manager.CosManager;
 import com.blank.imagecloud.utils.JwtUtil;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.exception.CosClientException;
@@ -51,7 +51,7 @@ class UserImageUploadTests {
     @Autowired private CosConfig cosConfig;
     @MockitoBean private UserAccountMapper mapper;
     @MockitoBean private StringRedisTemplate redis;
-    @MockitoBean private CosUtils cosUtils;
+    @MockitoBean private CosManager cosManager;
     @MockitoBean private COSClient cosClient;
 
     /**
@@ -63,7 +63,7 @@ class UserImageUploadTests {
         var image = new ImageUploadVo();
         image.setOriginalObjectKey("avatars/original.png");
         image.setThumbnailObjectKey("avatars/original_compressed.webp");
-        when(cosUtils.uploadImage(any(), eq("avatars/"))).thenReturn(image);
+        when(cosManager.uploadImage(any(), eq("avatars/"))).thenReturn(image);
         String url = "https://example.cos.ap-beijing.myqcloud.com/avatars/original_compressed.webp";
         when(cosClient.getObjectUrl(cosConfig.getBucket(), image.getThumbnailObjectKey()))
                 .thenReturn(URI.create(url).toURL());
@@ -76,7 +76,7 @@ class UserImageUploadTests {
                 .andExpect(jsonPath("$.data.avatarUrl").value(url))
                 .andExpect(jsonPath("$.data.avatarOriginalUrl").value(originalUrl))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
-        verify(cosUtils).uploadImage(any(), eq("avatars/"));
+        verify(cosManager).uploadImage(any(), eq("avatars/"));
         var calls = inOrder(cosClient);
         calls.verify(cosClient).setObjectAcl(cosConfig.getBucket(), image.getThumbnailObjectKey(),
                 CannedAccessControlList.PublicRead);
@@ -96,7 +96,7 @@ class UserImageUploadTests {
         String auth = authenticate(false);
         mvc.perform(multipart("/api/images/avatars").file(file()).header(HttpHeaders.AUTHORIZATION, auth))
                 .andExpect(jsonPath("$.code").value(4012));
-        verifyNoInteractions(cosUtils, cosClient);
+        verifyNoInteractions(cosManager, cosClient);
     }
 
     /**
@@ -107,8 +107,8 @@ class UserImageUploadTests {
         String auth = authenticate(true);
         mvc.perform(multipart("/api/images/avatars").header(HttpHeaders.AUTHORIZATION, auth))
                 .andExpect(jsonPath("$.code").value(4001));
-        verifyNoInteractions(cosUtils, cosClient);
-        when(cosUtils.uploadImage(any(), any())).thenThrow(new BusinessException(ErrorCode.UNSUPPORTED_MEDIA_TYPE));
+        verifyNoInteractions(cosManager, cosClient);
+        when(cosManager.uploadImage(any(), any())).thenThrow(new BusinessException(ErrorCode.UNSUPPORTED_MEDIA_TYPE));
         mvc.perform(multipart("/api/images/avatars").file(file()).header(HttpHeaders.AUTHORIZATION, auth))
                 .andExpect(jsonPath("$.code").value(4150));
         verifyNoInteractions(cosClient);
@@ -122,7 +122,7 @@ class UserImageUploadTests {
         String auth = authenticate(true);
         var image = new ImageUploadVo();
         image.setThumbnailObjectKey("avatars/compressed.webp");
-        when(cosUtils.uploadImage(any(), any())).thenReturn(image);
+        when(cosManager.uploadImage(any(), any())).thenReturn(image);
         doThrow(new CosClientException("ACL update failed")).when(cosClient)
                 .setObjectAcl(cosConfig.getBucket(), image.getThumbnailObjectKey(), CannedAccessControlList.PublicRead);
         mvc.perform(multipart("/api/images/avatars").file(file()).header(HttpHeaders.AUTHORIZATION, auth))
@@ -144,7 +144,7 @@ class UserImageUploadTests {
         mvc.perform(get("/api/images/avatars/99/original").header(HttpHeaders.AUTHORIZATION, auth))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data").value(url));
-        verifyNoInteractions(cosUtils, cosClient);
+        verifyNoInteractions(cosManager, cosClient);
     }
 
     /**
@@ -167,7 +167,7 @@ class UserImageUploadTests {
         target.setAvatarUrl("https://example.com/unknown.png");
         mvc.perform(get("/api/images/avatars/99/original").header(HttpHeaders.AUTHORIZATION, auth))
                 .andExpect(jsonPath("$.code").value(4040));
-        verifyNoInteractions(cosUtils, cosClient);
+        verifyNoInteractions(cosManager, cosClient);
     }
 
     /**

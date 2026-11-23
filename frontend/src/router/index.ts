@@ -23,13 +23,17 @@ const router = createRouter({
       component: AppLayout,
       meta: { requiresAuth: true },
       children: [
+        { path: 'images/upload', name: 'image-upload', component: () => import('../views/UserImageUploadView.vue'), meta: { title: '上传图片', section: '我的空间' } },
         { path: 'profile/:id', name: 'public-profile', component: () => import('../views/ProfileView.vue'), meta: { title: '用户主页', section: '发现' } },
         { path: 'profile', name: 'profile', component: () => import('../views/ProfileView.vue'), meta: { title: '个人主页', section: '我的账号' } },
         { path: 'settings/account', name: 'account-settings', component: () => import('../views/AccountSettingsView.vue'), meta: { title: '账户设置', section: '我的账号' } },
-        { path: 'workspace', name: 'workspace', component: WorkspaceView, meta: { title: '我的图库', section: '我的空间' } },
-        { path: 'explore', name: 'explore', component: WorkspaceView, meta: { title: '公共图库', section: '发现' } },
+        { path: 'workspace', name: 'workspace', component: () => import('../views/MyImagesView.vue'), meta: { title: '我的图库', section: '我的空间' } },
+        { path: 'favorites', name: 'my-favorites', component: () => import('../views/MyFavoritesView.vue'), meta: { title: '我的收藏', section: '我的空间' } },
+        { path: 'explore', name: 'explore', component: () => import('../views/GalleryView.vue'), meta: { title: '公共图库', section: '发现' } },
+        { path: 'image/:id', name: 'image-detail', component: () => import('../views/ImageDetailView.vue'), meta: { title: '图片详情', section: '发现' } },
         { path: 'teams', name: 'teams', component: WorkspaceView, meta: { title: '团队空间', section: '团队' } },
         { path: 'admin/images', name: 'admin-images', component: () => import('../views/AdminImagesView.vue'), meta: { title: '图片管理', section: '管理' } },
+        { path: 'admin/audit', name: 'admin-audit', component: () => import('../views/AdminAuditView.vue'), meta: { title: '图片审核', section: '管理' } },
         {
           path: 'admin/users',
           name: 'admin-users',
@@ -42,13 +46,26 @@ const router = createRouter({
 })
 
 // 受保护页面先确认会话，管理接口仍会独立检查最新角色。
-router.beforeEach(async (to) => {
-  const adminPage = to.name === 'admin-users' || to.name === 'admin-images'
+router.beforeEach(async (to, from) => {
+  const adminPage = ['admin-users', 'admin-images', 'admin-audit'].includes(String(to.name))
   if (!to.meta.requiresAuth) return
   const status = await ensureSession()
   if (status === 'anonymous') return { name: 'login', replace: true }
   if (status === 'unavailable') {
-    return { name: 'session-retry', state: { resumeRoute: String(to.name ?? 'workspace'), resumeId: to.params.id }, replace: true }
+    const state = {
+      resumeRoute: String(to.name ?? 'workspace'),
+      resumeId: to.params.id,
+      // 只为上传保留空间上下文；显式记录缺省，防止 history 合并后残留旧空间。
+      ...(to.name === 'image-upload' ? {
+        resumeUploadHasSpaceId: Object.prototype.hasOwnProperty.call(to.query, 'spaceId'),
+        resumeUploadSpaceId: to.query.spaceId ?? null,
+      } : {}),
+    }
+    // 已在重试页时，同路径重定向可能被去重；仍需覆盖最新恢复目标及其限定参数。
+    if (from.name === 'session-retry') {
+      router.options.history.replace(from.fullPath, state)
+    }
+    return { name: 'session-retry', state, replace: true }
   }
   if (adminPage && getActiveSession()?.user.platformRole !== 'ADMIN') {
     return { name: 'workspace', query: { notice: 'admin-only' }, replace: true }

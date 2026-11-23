@@ -50,13 +50,23 @@ public class AdminImageQueryRequest extends PageRequest {
 
     /** 按图片名称的字面片段进行包含匹配。 */
     @Size(max = ImageConstant.NAME_MAX_LENGTH)
-    @Schema(description = "可选名称片段，最多 16 个字符，按字面包含匹配", example = "海边")
+    @Schema(description = "可选名称片段，最多 64 个字符，按字面包含匹配", example = "海边")
     private String name;
 
     /** 按大分类的字面片段进行包含匹配。 */
     @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)
     @Schema(description = "可选分类片段，最多 16 个字符，按字面包含匹配", example = "风景")
     private String category;
+
+    /** 是否按当前管理员打散排序，仅审核队列使用，缺省保持按图片 ID 倒序。 */
+    @Schema(description = "是否按当前管理员打散排序，用于多位管理员同时审核时尽量错开队列，默认 false",
+            example = "false")
+    private Boolean shuffle;
+
+    /** 是否重新生成打散种子，仅审核页刷新按钮使用；翻页与审核后重新加载保持原顺序。 */
+    @Schema(description = "是否重新打散审核队列，仅刷新按钮使用，缺省复用当前管理员最近一次种子",
+            example = "false")
+    private Boolean reshuffle;
 
     /** 创建时间的包含式下限，直接按本地日期时间查询。 */
     @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)

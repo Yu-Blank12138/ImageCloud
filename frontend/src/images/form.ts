@@ -1,5 +1,12 @@
 import { imageId, type AdminImage, type ImageFields, type UploadedImage } from './admin'
 
+const HAN_PATTERN = /[\u3400-\u4dbf\u4e00-\u9fff]/g
+
+/** 统计文本中的汉字数量，与后端中文上限规则保持一致。 */
+export function countHanCharacters(value: string) {
+  return (value.match(HAN_PATTERN) ?? []).length
+}
+
 export function imageDraft(image?: AdminImage) {
   return {
     name: image?.name ?? '',
@@ -14,8 +21,9 @@ export function imageDraft(image?: AdminImage) {
 
 export function imagePayload(draft: ReturnType<typeof imageDraft>, baseline: AdminImage | null, upload: UploadedImage | null): ImageFields {
   const name = draft.name.trim()
-  if (!name || name.length > 16) throw new Error('图片名称必填，最多 16 个字符。')
-  if (draft.description.length > 128) throw new Error('图片说明最多 128 个字符。')
+  if (!name || name.length > 64) throw new Error('图片名称必填，最多 64 个字符。')
+  if (countHanCharacters(name) > 10) throw new Error('图片名称中的中文最多 10 个字。')
+  if (draft.description.length > 256) throw new Error('图片说明最多 256 个字符。')
   if (draft.category.length > 16) throw new Error('图片分类最多 16 个字符。')
   const tags = [...new Set(draft.tags.split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
   if (tags.some(tag => tag.length > 20)) throw new Error('每个标签最多 20 个字符。')
@@ -27,9 +35,22 @@ export function imagePayload(draft: ReturnType<typeof imageDraft>, baseline: Adm
     if (draft.spaceId !== String(baseline.spaceId)) throw new Error('原空间 ID 无法精确表示，暂无法修改归属。')
   }
   if (!baseline && !upload) throw new Error('请先上传图片，再保存图片信息。')
+  if (!baseline && !upload?.signature) throw new Error('缺少上传签名，请重新上传图片后创建。')
   const fields: ImageFields = {}
-  // 只复制改动字段；原图签名 URL 使用上传响应原文，绝不规整或重新编码。
-  if (upload) fields.imageUrl = upload.imageUrl
+  // 创建必须携带同次上传签名；局部更新沿用现有契约。
+  if (!baseline && upload) fields.signature = upload.signature
+  // 只复制改动字段；原图 URL 使用上传响应原文，绝不规整或重新编码。
+  if (upload) {
+    fields.imageUrl = upload.imageUrl
+    // 属性在上传阶段已由后端识别，随保存请求回传，服务端无需再次读取 COS。
+    fields.imageMeta = {
+      width: upload.width,
+      height: upload.height,
+      format: upload.format,
+      fileSize: upload.fileSize,
+      originalFilename: upload.originalFilename,
+    }
+  }
   if (!baseline || name !== baseline.name) fields.name = name
   if (spaceId && (!baseline || draft.spaceId !== String(baseline.spaceId ?? ''))) fields.spaceId = spaceId
   if (!baseline || draft.description !== (baseline.description ?? '')) fields.description = draft.description

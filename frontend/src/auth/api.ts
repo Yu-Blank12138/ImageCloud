@@ -21,6 +21,10 @@ export interface LoginResult {
   accessToken: string
   tokenType: 'Bearer'
   expiresIn: number
+  /** 用于换取新访问令牌的刷新令牌。 */
+  refreshToken: string
+  /** 刷新令牌有效期，单位为秒。 */
+  refreshExpiresIn: number
   user: RegisteredAccount & ProfileFields & {
     displayName?: string
     platformRole: 'USER' | 'VIP' | 'ADMIN'
@@ -31,6 +35,13 @@ export interface LoginResult {
     editTime: string | null
     updateTime: string
   }
+}
+
+export interface RefreshResult {
+  accessToken: string
+  tokenType: 'Bearer'
+  expiresIn: number
+  user: LoginResult['user']
 }
 
 interface SessionResult {
@@ -74,6 +85,26 @@ export function login(fields: Credentials, signal: AbortSignal) {
 export async function fetchSession(accessToken: string) {
   const data = await requestJson<SessionResult>(
     '/api/auth/session', bearerOptions(accessToken), errorMessages,
+  )
+  return requireData(data)
+}
+
+/**
+ * 使用刷新令牌换取新的访问令牌，刷新令牌本身保持不变。
+ *
+ * @param refreshToken 登录时保存的刷新令牌
+ * @returns 新访问令牌与最新用户资料
+ */
+export async function refreshSession(refreshToken: string) {
+  const data = await requestJson<RefreshResult>(
+    '/api/auth/refresh',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      cache: 'no-store',
+    },
+    errorMessages,
   )
   return requireData(data)
 }

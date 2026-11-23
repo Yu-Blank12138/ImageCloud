@@ -5,96 +5,98 @@ defineProps<{ title: string; description: string }>()
 
 <template>
   <main class="auth-page">
-    <div class="cover">
-      <p>个人与团队的<br />私有云图库</p>
-    </div>
+    <header class="auth-top">
+      <div class="brand">
+        <img class="brand-mark" src="/icon.png" alt="" aria-hidden="true" />
+        <span>ImageCloud</span>
+      </div>
+      <p class="auth-note">个人与团队的私有云图库</p>
+    </header>
 
     <section class="auth-panel" aria-labelledby="auth-title">
-      <div class="brand">
-        <img class="brand-mark" src="/icon.png" alt="" aria-hidden="true">
-        ImageCloud
-      </div>
+      <h1 id="auth-title">{{ title }}</h1>
+      <p class="intro">{{ description }}</p>
 
-      <div class="auth-content">
-        <h1 id="auth-title">{{ title }}</h1>
-        <p class="intro">{{ description }}</p>
+      <slot />
 
-        <slot />
-        <p class="auth-footer"><slot name="footer" /></p>
-      </div>
+      <p v-if="$slots.footer" class="auth-footer"><slot name="footer" /></p>
     </section>
   </main>
 </template>
 
 <style scoped>
+/* 单列排版：品牌固定左上，表单垂直居中，用留白和字号建立层级，不再使用半屏封面图。 */
 .auth-page {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 18px;
+  grid-template-rows: auto 1fr;
   min-height: 100vh;
   min-height: 100svh;
-  padding: 18px;
+  padding: clamp(20px, 3vw, 36px) clamp(22px, 5vw, 72px);
+  color: var(--ink);
 }
 
-.cover {
+.auth-top {
   display: flex;
-  align-items: end;
-  padding: clamp(28px, 4.8vw, 76px);
-  border-radius: 20px;
-  color: #fffdf3;
-  background:
-    linear-gradient(0deg, rgb(10 27 27 / 82%), transparent 53%),
-    #213b3c url('../assets/login-cover.jpg') center 57% / cover no-repeat;
-}
-
-.cover p {
-  margin: 0;
-  font-size: clamp(1.9rem, 3.6vw, 3.75rem);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: 0.025em;
-}
-
-.auth-panel {
-  display: grid;
-  grid-template-rows: auto 1fr;
-  justify-self: center;
-  width: min(100% - 64px, 390px);
-  padding-block: clamp(28px, 6vh, 64px) 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 11px;
-  font-size: 1.25rem;
+  gap: 10px;
+  font-size: 1.02rem;
   font-weight: 700;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
 }
 
 .brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   object-fit: cover;
 }
 
-.auth-content {
+.auth-note {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+}
+
+.auth-panel {
   align-self: center;
-  padding-block: 50px 72px;
+  justify-self: center;
+  width: min(100%, 380px);
+  padding-block: clamp(40px, 9vh, 120px);
+  animation: auth-in 0.5s cubic-bezier(0.22, 0.7, 0.3, 1) both;
 }
 
 h1 {
   margin: 0;
-  font-size: clamp(2rem, 3.2vw, 3rem);
-  font-weight: 700;
-  line-height: 1.2;
+  font-family: var(--font-display);
+  font-size: clamp(2.2rem, 4.6vw, 2.9rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: 0.045em;
+}
+
+/* 标题上方用一小段强调色线段呼应内页标题的编辑式编排。 */
+h1::before {
+  content: '';
+  display: block;
+  width: 26px;
+  height: 1px;
+  margin-bottom: 20px;
+  background: var(--accent);
 }
 
 .intro {
-  margin: 12px 0 32px;
-  color: #525f59;
-  line-height: 1.6;
+  margin: 14px 0 34px;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1.65;
 }
 
 :deep(.auth-form),
@@ -103,50 +105,62 @@ h1 {
 }
 
 :deep(.auth-form) {
-  gap: 20px;
+  gap: 18px;
 }
 
 :deep(.field) {
-  gap: 8px;
+  gap: 7px;
 }
 
 :deep(label) {
-  font-size: 0.875rem;
+  color: var(--muted);
+  font-size: 0.78rem;
   font-weight: 600;
 }
 
 :deep(input),
 :deep(button) {
   min-width: 0;
-  min-height: 50px;
-  border-radius: 9px;
+  min-height: 48px;
+  border-radius: 10px;
   font: inherit;
 }
 
 :deep(input) {
   width: 100%;
   padding: 10px 14px;
-  border: 1px solid #b9c2b9;
-  color: inherit;
-  background: #fdfdf9;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 :deep(input::placeholder) {
-  color: #67746d;
+  color: var(--faint);
 }
 
-:deep(input:focus-visible) {
-  border-color: #2e6154;
-  outline: 2px solid #2e6154;
-  outline-offset: 2px;
+:deep(input:focus) {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px #2563eb1f;
 }
 
 :deep(button) {
-  margin-top: 4px;
-  border: 0;
-  color: #fffdf3;
-  background: #365c52;
+  margin-top: 6px;
+  border: 1px solid var(--ink);
+  border-radius: var(--control-radius);
+  background: var(--ink);
+  color: #ffffff;
   font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+:deep(button:hover:not(:disabled)) {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px #2563eb26;
 }
 
 :deep(button:disabled) {
@@ -154,64 +168,76 @@ h1 {
   opacity: 0.7;
 }
 
-:deep(.field-hint),
-:deep(.form-error),
-:deep(.form-status) {
+:deep(.field-hint) {
   margin: 0;
-  font-size: 0.875rem;
+  color: var(--muted);
+  font-size: 0.78rem;
   line-height: 1.5;
 }
 
-:deep(.field-hint) {
-  color: #525f59;
-}
-
 :deep(.form-error),
 :deep(.form-status) {
+  margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
+  font-size: 0.82rem;
+  line-height: 1.5;
 }
 
 :deep(.form-error) {
-  color: #862a2b;
-  background: #fbeceb;
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 :deep(.form-status) {
   margin-bottom: 16px;
-  color: #224c42;
-  background: #e6eee6;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .auth-footer {
-  margin: 20px 0 0;
-  color: #525f59;
+  margin: 28px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
   font-size: 0.875rem;
-  text-align: center;
 }
 
 .auth-footer :deep(a) {
-  color: #224c42;
+  color: var(--accent);
   font-weight: 600;
   text-underline-offset: 3px;
 }
 
+@keyframes auth-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @media (max-width: 720px) {
   .auth-page {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 0;
+    padding: 20px 22px 28px;
   }
 
-  .cover {
+  .auth-note {
     display: none;
   }
 
   .auth-panel {
-    width: min(100% - 48px, 390px);
+    width: 100%;
+    padding-block: 32px 48px;
   }
+}
 
-  .auth-content {
-    padding-block: 40px 66px;
+@media (prefers-reduced-motion: reduce) {
+  .auth-panel {
+    animation: none;
   }
 }
 </style>
