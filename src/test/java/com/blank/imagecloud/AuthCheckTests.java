@@ -2,7 +2,7 @@ package com.blank.imagecloud;
 
 import com.blank.imagecloud.annotation.AuthCheck;
 import com.blank.imagecloud.common.ResultUtil;
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.constant.PlatformRole;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.mapper.UserAccountMapper;

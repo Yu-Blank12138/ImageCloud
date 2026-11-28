@@ -1,4 +1,4 @@
-package com.blank.imagecloud.config;
+package com.blank.imagecloud.config.properties;
 
 import lombok.Getter;
 import lombok.Setter;

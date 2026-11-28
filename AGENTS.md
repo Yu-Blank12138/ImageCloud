@@ -18,8 +18,11 @@
 - Group backend packages by technical layer. Place controllers in `com.blank.imagecloud.controller` and database entities in `com.blank.imagecloud.models.entity`. Preserve the existing `models` hierarchy.
 - Declare business service interfaces in `com.blank.imagecloud.service`. Place their implementation classes in `com.blank.imagecloud.service.impl` and inject services by their interfaces.
 - Place API request DTOs in `com.blank.imagecloud.models.dto`, reuse existing model subpackages for response/result classes, and keep shared response wrappers in `com.blank.imagecloud.response`.
+- Place internal data carriers that are not bound from an HTTP request (for example import items or scraper candidates) in `com.blank.imagecloud.models.dto.other`, and keep them out of the request DTO subpackages.
 - Place response/result VO classes, including image upload results, in `com.blank.imagecloud.models.vo` and its business subpackages. Reserve `com.blank.imagecloud.models.entity` for database table entities.
+- Place VOs that only serve internal or streaming payloads (for example import progress events) in `com.blank.imagecloud.models.vo.others` instead of a business subpackage.
 - Reuse the user's existing package layout and preserve manual file moves. Do not create top-level `entity`, `dto`, or `vo` packages or relocate existing classes unless the user explicitly requests that package change.
+- Do not create new `controller`, `service`, or `mapper` files unless the user has been informed and has explicitly approved the new file. Prefer extending existing classes and SQL mapping files instead.
 - Use regular classes for Java DTOs and other data carrier types.
 - Keep reusable JWT operations in the static utility class `com.blank.imagecloud.utils.JwtUtil`. Pass the signer and configuration to its methods.
 - Use the owning module's service interface for cross-module calls and keep its persistence and cloud SDK details internal.
@@ -31,7 +34,7 @@
 
 ## Database transactions
 
-- Store business dates and times directly as LocalDateTime and MySQL DATETIME(3), without UTC conversions. MySQL generates created_at through DEFAULT CURRENT_TIMESTAMP(3), initializes edit_time from created_at, and maintains update_time through DEFAULT CURRENT_TIMESTAMP(3) and ON UPDATE CURRENT_TIMESTAMP(3). Exclude created_at and update_time from generated INSERT and UPDATE assignments. User and administrator edit statements explicitly set edit_time = CURRENT_TIMESTAMP(3), using the same database clock as creation and update timestamps. Logical deletion uses MyBatis-Plus deleteById and lets MySQL maintain update_time. JWT protocol timestamps and token expiry calculations retain their required instant semantics.
+- Store business dates and times directly as LocalDateTime and MySQL DATETIME (second precision, matching the existing tables), without UTC conversions. MySQL generates created_at through DEFAULT CURRENT_TIMESTAMP, initializes edit_time from created_at, and maintains update_time through DEFAULT CURRENT_TIMESTAMP and ON UPDATE CURRENT_TIMESTAMP. Exclude created_at and update_time from generated INSERT and UPDATE assignments. User and administrator edit statements explicitly set edit_time = CURRENT_TIMESTAMP, using the same database clock as creation and update timestamps. Logical deletion uses MyBatis-Plus deleteById and lets MySQL maintain update_time. JWT protocol timestamps and token expiry calculations retain their required instant semantics.
 
 - Use database autocommit by default for a single INSERT, UPDATE, or DELETE statement.
 - Use ordinary queries and autocommit for low-concurrency user and profile updates. Reserve explicit SELECT FOR UPDATE locks for inventory, monetary operations, and other critical consistency-sensitive writes that require them.

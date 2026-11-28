@@ -2,6 +2,7 @@ package com.blank.imagecloud.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.blank.imagecloud.models.dto.image.UploaderThumbnailRow;
+import com.blank.imagecloud.models.dto.other.ViewCountDelta;
 import com.blank.imagecloud.models.entity.Image;
 import org.apache.ibatis.annotations.Param;
 
@@ -21,4 +22,27 @@ public interface ImageMapper extends BaseMapper<Image> {
      */
     List<UploaderThumbnailRow> selectLatestApprovedThumbnails(@Param("uploaderIds") Collection<Long> uploaderIds,
                                                               @Param("limitPerUser") int limitPerUser);
+
+    /**
+     * 批量累加图片浏览量，单条语句按图片 ID 分别累加不同增量。
+     * SQL 定义在 mapper/ImageMapper.xml，数据库端原子自增，单条语句自动提交。
+     * 逻辑删除的图片被 WHERE 条件跳过，视为增量已消费。
+     *
+     * @param deltas 图片 ID 与对应浏览量增量的列表，不能为空
+     * @return 实际更新的行数
+     */
+    int batchIncreaseViewCount(@Param("deltas") List<ViewCountDelta> deltas);
+
+    /**
+     * 在 ES 不可用时按标签重叠返回相关图片 ID。
+     * SQL 定义在 mapper/ImageMapper.xml，使用 JSON_CONTAINS 做标签精确匹配。
+     *
+     * @param excludeId 需要排除的源图片 ID
+     * @param tags 源图片标签集合，不能为空
+     * @param limit 返回数量
+     * @return 按浏览量倒序排列的图片 ID
+     */
+    List<Long> selectRelatedIdsByTags(@Param("excludeId") Long excludeId,
+                                      @Param("tags") Collection<String> tags,
+                                      @Param("limit") int limit);
 }

@@ -9,10 +9,11 @@ import java.util.List;
 @Value
 @Schema(description = "用户可见图片分页结果")
 public class ImagePageVo {
-    @Schema(description = "当前页的图片详情，按图片 ID 倒序")
+    @Schema(description = "当前页的图片详情，按当前排序方式排列")
     List<ImageVo> records;
 
-    @Schema(description = "当前用户可见且符合筛选条件的图片总数", example = "42")
+    @Schema(description = "当前用户可见且符合筛选条件的图片总数；关键词搜索时为索引统计值，可能略滞后于数据库",
+            example = "42")
     long total;
 
     @Schema(description = "当前页码，从 1 开始", example = "1")

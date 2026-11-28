@@ -4,8 +4,11 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import { isInvalidSessionError } from '../auth/api'
 import { imageDraft } from '../images/form'
+import { IMAGE_CATEGORIES, MAX_IMAGE_CATEGORIES } from '../images/categories'
 import { submitUserImage, uploadUserImage, uploadSpaceContext, userImagePayload, type SignedImageUpload } from '../images/upload'
 import AdminImagePreview from '../components/AdminImagePreview.vue'
+import CategoryPicker from '../components/CategoryPicker.vue'
+import TagInput from '../components/TagInput.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const router = useRouter()
@@ -127,8 +130,16 @@ async function submit() {
         <fieldset :disabled="Boolean(busy)">
           <label>名称<input v-model="draft.name" maxlength="64" required /></label>
           <label>说明<textarea v-model="draft.description" maxlength="256" rows="3" /></label>
-          <label>分类<input v-model="draft.category" maxlength="16" /></label>
-          <label>标签<textarea v-model="draft.tags" rows="3" placeholder="一行一个标签，每项最多 20 个字符" /></label>
+          <div class="field-block">
+            <span>分类</span>
+            <CategoryPicker v-model="draft.categories" :options="IMAGE_CATEGORIES"
+              :max="MAX_IMAGE_CATEGORIES" :disabled="Boolean(busy)" />
+            <small class="hint">可多选，最多 5 个；不选则默认归入「其它」。</small>
+          </div>
+          <div class="field-block">
+            <span>标签</span>
+            <TagInput v-model="draft.tags" :disabled="Boolean(busy)" />
+          </div>
           <label class="checkbox"><input v-model="draft.vipOnly" type="checkbox" />仅有效 VIP 可查看</label>
         </fieldset>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -147,8 +158,10 @@ form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap:
 .success { margin-top: 28px; } .upload-panel { align-self: start; }
 fieldset { display: grid; gap: 18px; border: 0; padding: 0; margin: 0; min-width: 0; }
 label { display: grid; gap: 8px; font-size: .85rem; font-weight: 600; } .file-label { margin-top: 20px; }
-input, textarea, button { min-width: 0; max-width: 100%; min-height: 44px; padding: 10px 12px; font: inherit; color: inherit; border: 1px solid #cbd5e1; border-radius: var(--control-radius); background: #ffffff; transition: border-color .16s ease, background .16s ease; }
-input, textarea { width: 100%; } textarea { resize: vertical; } button { cursor: pointer; font-size: .85rem; }
+/* 分类与标签使用自定义控件，容器样式与普通字段保持一致。 */
+.field-block { display: grid; gap: 8px; font-size: .85rem; font-weight: 600; }
+input, select, textarea, button { min-width: 0; max-width: 100%; min-height: 44px; padding: 10px 12px; font: inherit; color: inherit; border: 1px solid #cbd5e1; border-radius: var(--control-radius); background: #ffffff; transition: border-color .16s ease, background .16s ease; }
+input, select, textarea { width: 100%; } textarea { resize: vertical; } button { cursor: pointer; font-size: .85rem; }
 button:disabled { cursor: default; opacity: .55; } .primary { color: #ffffff; background: var(--ink); border-color: var(--ink); font-weight: 600; }
 .primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }
 .checkbox { display: flex; align-items: center; } .checkbox input { width: 18px; min-height: 18px; }

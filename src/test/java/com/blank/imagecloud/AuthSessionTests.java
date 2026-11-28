@@ -1,6 +1,6 @@
 package com.blank.imagecloud;
 
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.mapper.UserAccountMapper;
 import com.blank.imagecloud.models.event.AccessTokenRevokedEvent;

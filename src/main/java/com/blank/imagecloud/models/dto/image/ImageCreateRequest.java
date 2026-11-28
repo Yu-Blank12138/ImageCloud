@@ -62,10 +62,10 @@ public class ImageCreateRequest {
     @Schema(description = "图片说明，最多 256 个字符", nullable = true)
     private String description;
 
-    /** 图片大分类，可省略。 */
-    @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)
-    @Schema(description = "图片大分类，最多 16 个字符", nullable = true)
-    private String category;
+    /** 图片分类列表，可省略，省略或为空时按「其它」处理。 */
+    @Size(max = ImageConstant.CATEGORY_MAX_COUNT)
+    @Schema(description = "图片分类列表，最多 5 个，元素须为固定分类；省略或为空时按「其它」处理", nullable = true)
+    private List<@Size(max = ImageConstant.CATEGORY_MAX_LENGTH) String> categories;
 
     /**
      * 标签列表，使用 JSON 字符串数组提交。
@@ -97,14 +97,5 @@ public class ImageCreateRequest {
      */
     public void setDescription(String description) {
         this.description = description == null || description.isBlank() ? null : description.strip();
-    }
-
-    /**
-     * 规整图片分类首尾空白，空白字符串按未分类处理。
-     *
-     * @param category 提交的图片分类
-     */
-    public void setCategory(String category) {
-        this.category = category == null || category.isBlank() ? null : category.strip();
     }
 }

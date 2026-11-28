@@ -1,4 +1,4 @@
-package com.blank.imagecloud.config;
+package com.blank.imagecloud.config.properties;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;

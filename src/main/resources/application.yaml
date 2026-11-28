@@ -22,6 +22,34 @@ spring:
     multipart:
       max-file-size: 20MB
       max-request-size: 21MB
+  elasticsearch:
+    # ES 仅作为图片相关推荐的派生索引，连接失败时业务自动回落到 MySQL。
+    uris: "${imagecloud.elasticsearch.uris}"
+    # 服务器开启了 xpack 安全认证；留空表示以无认证模式连接。
+    username: "${imagecloud.elasticsearch.username}"
+    password: "${imagecloud.elasticsearch.password}"
+    connection-timeout: 3s
+    socket-timeout: 10s
+  rabbitmq:
+    host: "${imagecloud.rabbitmq.host}"
+    port: "${imagecloud.rabbitmq.port}"
+    username: "${imagecloud.rabbitmq.username}"
+    password: "${imagecloud.rabbitmq.password}"
+    virtual-host: "${imagecloud.rabbitmq.virtual-host}"
+    # 发布确认与不可路由回退，用于感知索引消息是否真正进入 broker。
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        prefetch: 10
+        concurrency: 2
+        max-concurrency: 4
+        # 监听方法正常返回后才 ack，确保 ES 写入成功才算消费成功。
+        acknowledge-mode: auto
+        # 失败消息不原地重投，统一进入死信队列，避免阻塞消费线程。
+        default-requeue-rejected: false
 
 mybatis-plus:
   mapper-locations: "classpath*:/mapper/**/*.xml"
@@ -69,6 +97,30 @@ imagecloud:
       headless: true
       # 浏览器通道，chrome 表示复用系统 Google Chrome；站点会拦截 Playwright 自带的 Chromium，不建议留空。
       browser-channel: chrome
+  view-count:
+    # 浏览量增量刷库的触发间隔，上一轮结束后按该间隔调度下一轮；其余刷库参数为代码常量。
+    flush-interval-ms: "${IMAGECLOUD_VIEW_COUNT_FLUSH_INTERVAL_MS:60000}"
+  elasticsearch:
+    # ES 服务地址，多个节点用英文逗号分隔。
+    uris: "${IMAGECLOUD_ELASTICSEARCH_URIS:http://127.0.0.1:9200}"
+    # xpack 安全认证账号，默认留空即以无认证方式连接本地 ES。
+    username: "${IMAGECLOUD_ELASTICSEARCH_USERNAME:}"
+    password: "${IMAGECLOUD_ELASTICSEARCH_PASSWORD:}"
+  rabbitmq:
+    # AMQP 连接信息；默认标准端口 5672，开发服务器把 AMQP 监听改到 15672（见 application-dev.yaml）。
+    host: "${IMAGECLOUD_RABBITMQ_HOST:127.0.0.1}"
+    port: "${IMAGECLOUD_RABBITMQ_PORT:5672}"
+    username: "${IMAGECLOUD_RABBITMQ_USERNAME:guest}"
+    password: "${IMAGECLOUD_RABBITMQ_PASSWORD:guest}"
+    virtual-host: "${IMAGECLOUD_RABBITMQ_VIRTUAL_HOST:/}"
+  search:
+    # 图片检索与索引同步总开关，关闭后相关推荐直接走 MySQL 兜底。
+    enabled: "${IMAGECLOUD_SEARCH_ENABLED:true}"
+    index-name: "imagecloud_image"
+    # 相关推荐结果的短时缓存，避免详情页频繁触发检索。
+    related-cache-ttl: "5m"
+    # 每日全量重建索引的时间，用于修复消息丢失造成的长期漂移。
+    rebuild-cron: "${IMAGECLOUD_SEARCH_REBUILD_CRON:0 30 3 * * ?}"
 
 # springdoc-openapi项目配置
 springdoc:

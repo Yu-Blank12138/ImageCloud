@@ -1,9 +1,9 @@
 package com.blank.imagecloud.utils.manager;
 
 import com.blank.imagecloud.common.ThrowUtils;
-import com.blank.imagecloud.config.UnsplashImportProperties;
+import com.blank.imagecloud.config.properties.UnsplashImportProperties;
 import com.blank.imagecloud.exception.ErrorCode;
-import com.blank.imagecloud.models.dto.image.UnsplashImageCandidate;
+import com.blank.imagecloud.models.dto.other.UnsplashImageCandidate;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -128,12 +128,15 @@ public class UnsplashScraper {
      *
      * @param query 搜索关键词
      * @param limit 期望抓取的图片数量上限
+     * @param skip 需要跳过的免费候选数量，用于按主题续爬
      * @param onDetailProgress 详情补全进度回调，参数为已补全数量和总数，可为 null
      * @return 已补全作者、主题和标签的候选图片列表，可能少于期望数量
      */
-    public List<UnsplashImageCandidate> scrape(String query, int limit, BiConsumer<Integer, Integer> onDetailProgress) {
+    public List<UnsplashImageCandidate> scrape(String query, int limit, int skip,
+                                               BiConsumer<Integer, Integer> onDetailProgress) {
         ThrowUtils.throwIf(!StringUtils.hasText(query), ErrorCode.VALIDATION_FAILED, "查询关键词不能为空");
         ThrowUtils.throwIf(limit <= 0, ErrorCode.VALIDATION_FAILED, "导入数量必须大于零");
+        ThrowUtils.throwIf(skip < 0, ErrorCode.VALIDATION_FAILED, "续爬偏移量不能为负数");
         String searchUrl = "https://unsplash.com/s/photos/" + encodeSegment(query);
         try (Playwright playwright = Playwright.create()) {
             BrowserType.LaunchOptions launchOptions = new BrowserType.LaunchOptions()
@@ -157,10 +160,10 @@ public class UnsplashScraper {
                         .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
                         .setTimeout(60_000));
                 waitForCards(page);
-                expandCards(page, limit);
-                List<UnsplashImageCandidate> candidates = readCards(page, limit);
-                log.info("Unsplash search collected: query={}, requested={}, collected={}",
-                        query, limit, candidates.size());
+                expandCards(page, limit, skip);
+                List<UnsplashImageCandidate> candidates = readCards(page, limit, skip);
+                log.info("Unsplash search collected: query={}, requested={}, skip={}, collected={}",
+                        query, limit, skip, candidates.size());
                 int total = candidates.size();
                 for (int index = 0; index < total; index++) {
                     enrich(page, candidates.get(index));
@@ -246,30 +249,36 @@ public class UnsplashScraper {
     }
 
     /**
-     * 通过滚动与点击「Load more」持续加载卡片，直到达到期望数量或无法继续增长。
+     * 通过点击「Load more」和真实滚轮事件持续加载卡片，直到达到期望数量或连续两轮无增长。
+     *
+     * <p>搜索页首批只渲染约 20 张卡片：必须先点击一次「Load more」才会开启后续的无限滚动，
+     * 之后依赖鼠标滚轮事件触发懒加载；仅用 window.scrollTo 不会触发新批次。</p>
      *
      * @param page 已打开搜索页的浏览器页面
-     * @param limit 期望的卡片数量上限
+     * @param limit 期望的免费图片数量上限
+     * @param skip 需要跳过的免费候选数量
      */
-    private void expandCards(Page page, int limit) {
-        for (int round = 0; round < 8; round++) {
+    private void expandCards(Page page, int limit, int skip) {
+        // 卡片中约四分之一是付费图，需要多加载一些基数才能覆盖跳过区间并凑够目标数量。
+        int target = (skip + limit) * 4 / 3 + 1;
+        int stagnantRounds = 0;
+        for (int round = 0; round < 20; round++) {
             int before = countCards(page);
-            if (before >= limit) {
+            if (before >= target) {
                 return;
             }
-            page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)");
-            page.waitForTimeout(1500);
             boolean clicked = Boolean.TRUE.equals(page.evaluate(CLICK_LOAD_MORE_SCRIPT));
-            // 点击后新批次需要网络请求时间，无按钮时滚动也可能触发懒加载。
-            page.waitForTimeout(clicked ? 3000 : 2000);
+            // 点击后新批次需要网络请求时间；首轮点击后按钮消失，改由滚轮事件驱动无限滚动。
+            int wheels = clicked ? 1 : 3;
+            for (int index = 0; index < wheels; index++) {
+                page.mouse().wheel(0, 1600);
+                page.waitForTimeout(clicked ? 2000 : 1200);
+            }
             int after = countCards(page);
-            if (after <= before) {
-                page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)");
-                page.waitForTimeout(2000);
-                if (countCards(page) <= after) {
-                    log.info("Unsplash cards stopped growing: cards={}", after);
-                    return;
-                }
+            stagnantRounds = after <= before ? stagnantRounds + 1 : 0;
+            if (stagnantRounds >= 2) {
+                log.info("Unsplash cards stopped growing: cards={}, target={}, skip={}", after, target, skip);
+                return;
             }
         }
     }
@@ -279,14 +288,16 @@ public class UnsplashScraper {
      *
      * @param page 已打开搜索页的浏览器页面
      * @param limit 最多返回的卡片数量
+     * @param skip 需要跳过的免费候选数量
      * @return 未做详情补全的候选列表
      */
-    private List<UnsplashImageCandidate> readCards(Page page, int limit) {
+    private List<UnsplashImageCandidate> readCards(Page page, int limit, int skip) {
         Object raw = page.evaluate(READ_CARDS_SCRIPT);
         List<UnsplashImageCandidate> candidates = new ArrayList<>();
         if (!(raw instanceof List<?> rows)) {
             return candidates;
         }
+        int freeIndex = 0;
         for (Object row : rows) {
             if (!(row instanceof Map<?, ?> item)) {
                 continue;
@@ -295,6 +306,10 @@ public class UnsplashScraper {
             String source = asString(item.get("src"));
             // 付费图片直接跳过，避免导入后无法公开访问。
             if (!StringUtils.hasText(href) || !source.startsWith("https://" + FREE_IMAGE_HOST + "/")) {
+                continue;
+            }
+            // 续爬时跳过上次已经扫描过的免费候选，只补全真正的新图片。
+            if (freeIndex++ < skip) {
                 continue;
             }
             UnsplashImageCandidate candidate = new UnsplashImageCandidate();

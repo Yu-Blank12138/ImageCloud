@@ -40,7 +40,7 @@ CREATE TABLE image (
     uploader_id BIGINT NOT NULL COMMENT '上传用户 ID',
     name VARCHAR(64) NOT NULL COMMENT '图片展示名称，汉字不超过10个',
     description VARCHAR(256) DEFAULT NULL COMMENT '图片说明',
-    category VARCHAR(16) DEFAULT NULL COMMENT '图片大分类',
+    categories JSON NOT NULL COMMENT '图片分类数组，元素取自分类闭集，无主题时为 ["其它"]',
     tags JSON NOT NULL COMMENT '标签字符串数组，无标签时由应用写入空数组，每个标签最多 20 个字符',
     original_filename VARCHAR(255) NOT NULL COMMENT '首次上传的原始文件名',
     source_url VARCHAR(512) COLLATE utf8mb4_bin DEFAULT NULL COMMENT '图片来源地址，仅管理员批量导入写入，普通上传为空',
@@ -64,9 +64,10 @@ CREATE TABLE image (
 
     PRIMARY KEY (id),
     KEY idx_image_space (space_id, is_delete, id),
-    KEY idx_image_category (space_id, is_delete, category, id),
+    KEY idx_image_categories (space_id, is_delete, (CAST(categories AS CHAR(16) ARRAY)), id),
     KEY idx_image_original_object (original_object_key),
     KEY idx_image_source_url (source_url),
+    CONSTRAINT chk_image_categories CHECK (JSON_TYPE(categories) = 'ARRAY'),
     CONSTRAINT chk_image_tags CHECK (JSON_TYPE(tags) = 'ARRAY'),
     CONSTRAINT chk_image_file_size CHECK (file_size > 0),
     CONSTRAINT chk_image_width CHECK (width > 0),
@@ -76,3 +77,11 @@ CREATE TABLE image (
     CONSTRAINT chk_image_audit_status CHECK (audit_status IN (0, 1, 2)),
     CONSTRAINT chk_image_is_delete CHECK (is_delete IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='图片主表';
+
+-- 记录每个搜索关键词已抓取的候选偏移，用于批量导入按主题续爬。
+CREATE TABLE IF NOT EXISTS image_import_cursor (
+    query VARCHAR(64) NOT NULL COMMENT '搜索关键词',
+    next_offset INT NOT NULL DEFAULT 0 COMMENT '下次抓取时跳过的免费候选数量',
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最近更新时间',
+    PRIMARY KEY (query)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='批量导入主题游标';

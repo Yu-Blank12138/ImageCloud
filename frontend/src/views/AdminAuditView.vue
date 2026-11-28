@@ -391,7 +391,7 @@ onBeforeUnmount(() => {
           <div><dt>创建时间</dt><dd><UserTime :value="detailTarget.createdAt" /></dd></div>
           <div><dt>编辑时间</dt><dd><UserTime :value="detailTarget.editTime" /></dd></div>
           <div><dt>更新时间</dt><dd><UserTime :value="detailTarget.updateTime" /></dd></div>
-          <div><dt>分类</dt><dd>{{ detailTarget.category || '—' }}</dd></div>
+          <div><dt>分类</dt><dd>{{ detailTarget.categories.join(' · ') || '—' }}</dd></div>
           <div><dt>查看限制</dt><dd>{{ detailTarget.vipOnly ? '仅有效 VIP' : '无限制' }}</dd></div>
           <div class="span-2"><dt>说明</dt><dd>{{ detailTarget.description || '—' }}</dd></div>
           <div class="span-2"><dt>标签</dt><dd>{{ detailTarget.tags?.length ? detailTarget.tags.join('、') : '—' }}</dd></div>
@@ -548,8 +548,19 @@ onBeforeUnmount(() => {
 }
 
 .shot :deep(.image-preview) {
+  position: relative;
   border-radius: 10px;
   background: var(--surface-sunken);
+}
+
+/* 缩略图固定在组件自带的 4:3 容器内裁切，避免按原始比例撑破卡片。 */
+.shot :deep(.image-preview) img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .stamp {

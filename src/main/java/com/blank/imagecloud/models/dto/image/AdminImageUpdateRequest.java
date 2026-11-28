@@ -54,10 +54,10 @@ public class AdminImageUpdateRequest {
     @Schema(description = "新的图片说明，省略时保持原值，传空字符串表示清空，最多 256 个字符", nullable = true)
     private String description;
 
-    /** 新的大分类，空字符串表示清空。 */
-    @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)
-    @Schema(description = "新的大分类，省略时保持原值，传空字符串表示清空，最多 16 个字符", nullable = true)
-    private String category;
+    /** 新的分类列表，省略时保持原值，提交空数组表示改为「其它」。 */
+    @Size(max = ImageConstant.CATEGORY_MAX_COUNT)
+    @Schema(description = "新的分类列表，最多 5 个，省略时保持原值，提交空数组表示改为「其它」", nullable = true)
+    private List<@Size(max = ImageConstant.CATEGORY_MAX_LENGTH) String> categories;
 
     /**
      * 新的标签列表，省略时保持原值，提交后服务端会去除首尾空白、过滤空标签并去重，可得到清空效果。
@@ -94,14 +94,5 @@ public class AdminImageUpdateRequest {
      */
     public void setDescription(String description) {
         this.description = description == null ? null : description.strip();
-    }
-
-    /**
-     * 规整大分类，保留空字符串用于清空语义。
-     *
-     * @param category 前端提交的可选大分类
-     */
-    public void setCategory(String category) {
-        this.category = category == null ? null : category.strip();
     }
 }

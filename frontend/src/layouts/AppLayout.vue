@@ -14,6 +14,7 @@ const pending = ref(false)
 const error = ref('')
 const accountMenu = ref<HTMLDetailsElement | null>(null)
 const profileQuery = ref('')
+const galleryQuery = ref('')
 const profileResults = ref<PublicUserSummary[]>([])
 const profileResultsOpen = ref(false)
 const profileSearching = ref(false)
@@ -27,6 +28,8 @@ const PROFILE_PAGE_SIZE = 9
 const profileHasMore = computed(() => profileResults.value.length < profileTotal.value)
 // 个人主页相关页面在顶栏提供昵称搜索入口，与公共图库搜索同一位置。
 const showProfileLookup = computed(() => ['profile', 'public-profile'].includes(String(route.name)))
+// 公共图库与搜索结果页共用顶栏的关键词搜索入口，其余图库页面仍显示未上线占位。
+const showGallerySearch = computed(() => ['explore', 'search'].includes(String(route.name)))
 // 所有登录后页面共用布局，导航权限取自守卫已验证的会话。
 const user = computed(() => getActiveSession()?.user)
 const displayName = computed(() => user.value?.displayName || user.value?.account || '我的账号')
@@ -59,6 +62,13 @@ watch(() => route.fullPath, () => {
   closeProfileResults()
 })
 
+// 顶栏输入框与路由中的公共图库关键词保持同步，刷新或前进后退时反映当前搜索结果。
+watch(() => [route.name, route.query.keyword], () => {
+  galleryQuery.value = showGallerySearch.value && typeof route.query.keyword === 'string'
+    ? route.query.keyword
+    : ''
+}, { immediate: true })
+
 // 初始化头像查询可能在布局挂载前已确认失效，首次挂载也要处理空会话。
 watch(() => user.value, (value) => {
   if (!value && route.meta.requiresAuth) void router.replace({ name: 'login' })
@@ -75,6 +85,30 @@ async function logout() {
   } finally {
     pending.value = false
   }
+}
+
+/**
+ * 提交公共图库关键词搜索，跳转到独立的搜索结果页并从页面顶部开始展示；空关键词回到分类浏览。
+ */
+function submitGallerySearch() {
+  const keyword = galleryQuery.value.trim().slice(0, 64)
+  galleryQuery.value = keyword
+  // 新搜索结果总是从顶部开始，避免停留在上一轮浏览的滚动位置。
+  const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'auto' })
+  if (!keyword) {
+    if (route.name === 'search') {
+      void router.replace({ name: 'explore' }).then(scrollToTop)
+    } else {
+      scrollToTop()
+    }
+    return
+  }
+  const current = route.name === 'search' && typeof route.query.keyword === 'string' ? route.query.keyword : ''
+  if (keyword === current) {
+    scrollToTop()
+    return
+  }
+  void router.push({ name: 'search', query: { keyword } }).then(scrollToTop)
 }
 
 // 关闭昵称搜索结果面板，并中止尚未返回的搜索请求。
@@ -160,7 +194,14 @@ function onProfileResultsScroll(event: Event) {
       </div>
       <div class="topbar-context">
         <span class="breadcrumb">{{ route.meta.section }} <span aria-hidden="true">/</span> <strong>{{ route.meta.title }}</strong></span>
-        <div v-if="['workspace', 'explore', 'teams'].includes(String(route.name))" class="search-placeholder">
+        <form v-if="showGallerySearch" class="search-placeholder" @submit.prevent="submitGallerySearch">
+          <span aria-hidden="true">⌕</span>
+          <input
+            v-model="galleryQuery" placeholder="搜索公共图库"
+            aria-label="搜索公共图库" autocomplete="off" maxlength="64"
+          />
+        </form>
+        <div v-else-if="['workspace', 'teams'].includes(String(route.name))" class="search-placeholder">
           <span aria-hidden="true">⌕</span>
           <input :placeholder="'搜索' + String(route.meta.title) + '（即将上线）'" aria-label="图库搜索即将上线" disabled />
         </div>
@@ -243,8 +284,12 @@ function onProfileResultsScroll(event: Event) {
           </RouterLink>
         </div>
       </nav>
-      <button class="collapse-button" type="button" :aria-expanded="!collapsed" aria-controls="app-sidebar" :aria-label="collapsed ? '展开导航' : '收起导航'" @click="collapsed = !collapsed">
-        <span aria-hidden="true">{{ collapsed ? '»' : '«' }}</span><span class="nav-label">收起导航</span>
+      <button
+        class="collapse-button" type="button" :aria-expanded="!collapsed" aria-controls="app-sidebar"
+        :aria-label="collapsed ? '展开导航' : '收起导航'" :title="collapsed ? '展开导航' : '收起导航'"
+        @click="collapsed = !collapsed"
+      >
+        <span aria-hidden="true">{{ collapsed ? '»' : '«' }}</span>
       </button>
     </aside>
     <main id="workspace-content" class="workspace-content" tabindex="-1" :inert="mobileOpen">
@@ -702,6 +747,13 @@ function onProfileResultsScroll(event: Event) {
   background: #f1f3f7;
 }
 
+.sidebar nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 .nav-group + .nav-group {
   margin-top: 30px;
 }
@@ -864,23 +916,35 @@ function onProfileResultsScroll(event: Event) {
   transform: rotate(-45deg);
 }
 
+/* 收起按钮悬浮在侧边栏右侧边线中点，配色沿用侧栏底色，避免形成突兀的白色圆点。 */
 .collapse-button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: auto;
-  padding: 12px 14px;
-  border: 0;
-  background: transparent;
-  color: #5f6773;
+  position: absolute;
+  top: 50%;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid #e3e6ec;
+  border-radius: 50%;
+  background: #eef1f6;
+  color: #8a929e;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 14px;
+  line-height: 1;
   cursor: pointer;
+  opacity: 0.75;
+  transform: translate(50%, -50%);
+  transition: opacity 0.18s ease, background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
 
-.collapse-button > span:first-child {
-  font-size: 22px;
-  line-height: 18px;
+.collapse-button:hover,
+.collapse-button:focus-visible {
+  opacity: 1;
+  background: #e8f0ff;
+  border-color: #c7d7f7;
+  color: #2563eb;
 }
 
 .collapsed .sidebar .nav-heading {

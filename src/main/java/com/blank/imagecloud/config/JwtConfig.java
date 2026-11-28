@@ -1,5 +1,6 @@
 package com.blank.imagecloud.config;
 
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.utils.JwtUtil;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;

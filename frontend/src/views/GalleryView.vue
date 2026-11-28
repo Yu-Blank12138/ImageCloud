@@ -1,25 +1,28 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../api/http'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import { isInvalidSessionError } from '../auth/api'
-import { searchImages, type GalleryImage } from '../images/search'
-import { rememberGalleryImages } from '../images/galleryCache'
+import { consumeDeletedGalleryImages, fetchImageDetail, rememberGalleryImage, searchGalleryImages, searchImages, type GalleryImage } from '../images/search'
+import { IMAGE_CATEGORIES } from '../images/categories'
 import PageHeader from '../components/PageHeader.vue'
 
 const PAGE_SIZE = 24
+
+// 分类页签由前端固定维护，与后端分类闭集一致，后端按分类数组包含该值匹配。
+const CATEGORIES = IMAGE_CATEGORIES
 
 // KeepAlive 依赖组件名匹配，显式声明以免页面被重新挂载后重复请求。
 defineOptions({ name: 'GalleryView' })
 
 const router = useRouter()
+const route = useRoute()
 const images = ref<GalleryImage[]>([])
 const total = ref(0)
 const page = ref(1)
 const busy = ref(false)
 const error = ref('')
-const categories = ref<string[]>([])
 const activeCategory = ref('')
 const failedIds = ref(new Set<string>())
 const session = computed(() => getActiveSession())
@@ -28,10 +31,19 @@ const vipVisible = computed(() => session.value?.user.platformRole === 'ADMIN' |
 // 访问令牌静默刷新不应重载列表，仅在账号身份或权益变化时重新查询。
 const accessKey = computed(() => [session.value?.user.id, session.value?.user.platformRole, session.value?.user.vipActive].join('|'))
 const hasMore = computed(() => images.value.length < total.value)
+// 公共图库与搜索结果共用同一套瀑布流，按路由区分浏览和关键词检索。
+const isSearch = computed(() => route.name === 'search')
+// 关键词由顶栏搜索框写入路由参数，刷新或分享链接后仍保留搜索结果。
+const keyword = computed(() => {
+  const raw = route.query.keyword
+  return isSearch.value && typeof raw === 'string' ? raw.trim().slice(0, 64) : ''
+})
 
 let request: AbortController | undefined
 let generation = 0
 let disposed = false
+// 当前列表实际对应的路由模式，用于区分“切换了浏览/搜索”和“从详情返回时路由短暂变化”。
+let loadedKey = ''
 // 底部哨兵与无限滚动观察器：滑到底部自动加载下一页。
 const sentinel = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | undefined
@@ -47,6 +59,8 @@ async function load(target: number) {
   if (disposed) return
   const currentSession = getActiveSession()
   if (!currentSession) { await router.replace({ name: 'login' }); return }
+  // 搜索结果页缺少关键词时回到分类浏览，避免向后端提交空关键词。
+  if (isSearch.value && !keyword.value) { await router.replace({ name: 'explore' }); return }
   request?.abort()
   const controller = new AbortController()
   const current = ++generation
@@ -54,24 +68,37 @@ async function load(target: number) {
   request = controller
   busy.value = true
   error.value = ''
+  // 只有真正拿到新数据才允许重新注册自动加载，失败或令牌变化时暂停，避免底部持续重试。
+  let succeeded = false
+  const before = images.value.length
   if (target <= 1) { images.value = []; total.value = 0 }
+  loadedKey = isSearch.value ? `search|${keyword.value}` : `explore|${activeCategory.value}`
   const filters = activeCategory.value ? { category: activeCategory.value } : {}
+  // 搜索结果页按相关度检索，不叠加分类；公共图库按分类浏览。
+  const fetchPage = (target: number) => isSearch.value
+    ? searchGalleryImages(keyword.value, '', target, PAGE_SIZE, currentSession.accessToken, controller.signal)
+    : searchImages(filters, target, PAGE_SIZE, currentSession.accessToken, controller.signal)
   try {
-    let value = await searchImages(filters, target, PAGE_SIZE, currentSession.accessToken, controller.signal)
+    let value = await fetchPage(target)
     // 并发删除导致末页移动时，继续回退到当前有效页。
     while (!controller.signal.aborted && value.page > Math.max(1, Math.ceil(value.total / value.pageSize))) {
-      value = await searchImages(filters, Math.max(1, Math.ceil(value.total / value.pageSize)), value.pageSize, currentSession.accessToken, controller.signal)
+      value = await fetchPage(Math.max(1, Math.ceil(value.total / value.pageSize)))
     }
     if (disposed || current !== generation || controller.signal.aborted || key !== accessKey.value) return
     page.value = value.page
     total.value = value.total
     images.value = target <= 1 ? value.records : mergeRecords(images.value, value.records)
-    rememberCategories(value.records)
-    rememberGalleryImages(value.records)
+    // 翻页没有新增记录时视为无进展，停止自动加载，防止重复请求同一页。
+    succeeded = target <= 1 || images.value.length > before
   } catch (failure) {
     if (disposed || current !== generation || controller.signal.aborted || key !== accessKey.value) return
     if (isInvalidSessionError(failure)) {
-      if (invalidateSession(currentSession.accessToken)) await router.replace({ name: 'login' })
+      if (invalidateSession(currentSession.accessToken)) {
+        await router.replace({ name: 'login' })
+      } else {
+        // 令牌已被其他请求刷新，本次请求作废，提示手动重试而不是自动重发。
+        error.value = '登录状态已更新，请点击重试。'
+      }
     } else {
       error.value = failure instanceof ApiError ? failure.message : (failure instanceof Error ? failure.message : '查询失败，请稍后重试。')
     }
@@ -80,8 +107,10 @@ async function load(target: number) {
       busy.value = false
       request = undefined
       // 等新卡片渲染后再重新观察底部哨兵，短列表也能继续自动加载直到填满视口。
-      await nextTick()
-      armSentinel()
+      if (succeeded) {
+        await nextTick()
+        armSentinel()
+      }
     }
   }
 }
@@ -101,20 +130,6 @@ function armSentinel() {
     void load(page.value + 1)
   }, { rootMargin: '320px 0px' })
   observer.observe(element)
-}
-
-/**
- * 记录已经出现过的分类，随图片加载逐步补齐分类条，不额外请求分类接口。
- *
- * @param records 本次新加载的图片
- */
-function rememberCategories(records: GalleryImage[]) {
-  const next = new Set(categories.value)
-  for (const image of records) {
-    const category = image.category?.trim()
-    if (category) next.add(category)
-  }
-  categories.value = [...next].sort((left, right) => left.localeCompare(right, 'zh-Hans-CN'))
 }
 
 function mergeRecords(current: GalleryImage[], incoming: GalleryImage[]) {
@@ -138,13 +153,50 @@ function aspectRatio(image: GalleryImage) {
 }
 
 /**
- * 进入图片详情；详情页复用当前列表数据，不额外请求接口。
+ * 进入图片详情；详情数据由详情页按 ID 重新加载。
  *
  * @param image 被点击的图片
  */
 function openDetail(image: GalleryImage) {
-  rememberGalleryImages([image])
+  // 详情页先用卡片已有的缩略图与尺寸占位，避免图片加载期间整块区域空白。
+  rememberGalleryImage(image)
   void router.push({ name: 'image-detail', params: { id: image.id } })
+}
+
+/**
+ * 判断当前用户是否可以下载该图片：普通图片直接可下载，VIP 图片需要有效 VIP 或管理员。
+ *
+ * @param image 列表中的图片
+ * @returns 可下载时为 true
+ */
+function canDownload(image: GalleryImage) {
+  return image.vipOnly !== 1 || vipVisible.value
+}
+
+/**
+ * 列表卡片下载：先读取详情获取原图地址，再由浏览器触发下载。
+ * 列表不再下发原图地址，详情接口会按当前用户权益决定是否返回。
+ *
+ * @param image 列表中的图片
+ */
+async function downloadImage(image: GalleryImage) {
+  const currentSession = getActiveSession()
+  if (!currentSession || !canDownload(image)) return
+  try {
+    const detail = await fetchImageDetail(image.id, currentSession.accessToken)
+    if (!detail.originalUrl) {
+      error.value = '当前账户暂时无法下载该图片。'
+      return
+    }
+    const link = document.createElement('a')
+    link.href = detail.originalUrl
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.download = ''
+    link.click()
+  } catch (failure) {
+    error.value = failure instanceof ApiError ? failure.message : (failure instanceof Error ? failure.message : '下载失败，请稍后重试。')
+  }
 }
 
 watch(accessKey, () => {
@@ -155,11 +207,16 @@ watch(accessKey, () => {
   images.value = []
   total.value = 0
   error.value = ''
-  categories.value = []
   activeCategory.value = ''
   failedIds.value = new Set()
   if (session.value) void load(1)
 }, { immediate: true, flush: 'sync' })
+
+// 在公共图库与搜索结果页之间切换、或提交新关键词时重查第一页；从详情返回不打断已恢复的列表。
+watch(() => (isSearch.value ? `search|${keyword.value}` : `explore|${activeCategory.value}`), (key) => {
+  if (!['explore', 'search'].includes(String(route.name)) || !session.value || key === loadedKey) return
+  void load(1)
+})
 
 // 进入详情前记录当前滚动位置，从详情返回时恢复到刚才点击的位置。
 let savedScrollTop = 0
@@ -168,7 +225,26 @@ onBeforeRouteLeave((to) => {
   savedScrollTop = to.name === 'image-detail' ? window.scrollY : 0
 })
 
+/**
+ * 管理端在详情页删除图片并返回时，从缓存的列表中移除对应卡片，保持当前位置不跳动。
+ */
+function removeDeletedTiles() {
+  const removed = consumeDeletedGalleryImages()
+  if (!removed.size) return
+  const before = images.value.length
+  images.value = images.value.filter(item => !removed.has(item.id))
+  // 卡片确实从当前列表移除时同步扣减总数，避免底部判断一直认为还有更多数据。
+  total.value = Math.max(0, total.value - (before - images.value.length))
+  if (before !== images.value.length) {
+    const nextFailed = new Set(failedIds.value)
+    removed.forEach(id => nextFailed.delete(id))
+    failedIds.value = nextFailed
+    void nextTick(armSentinel)
+  }
+}
+
 onActivated(() => {
+  removeDeletedTiles()
   if (savedScrollTop) {
     const top = savedScrollTop
     savedScrollTop = 0
@@ -188,16 +264,18 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="gallery-page">
-    <PageHeader title="公共图库" kicker="PUBLIC GALLERY" section="发现" watermark="览"
-      description="一张一张地看，按分类探索感兴趣的作品。" />
+    <PageHeader :title="isSearch ? (keyword || '图片搜索') : '公共图库'"
+      :kicker="isSearch ? 'SEARCH RESULTS' : 'PUBLIC GALLERY'" section="发现"
+      :watermark="isSearch ? '索' : '览'"
+      :description="isSearch ? `按相关度展示与「${keyword}」有关的公开图片。` : '一张一张地看，按分类探索感兴趣的作品。'" />
     <p class="scope" role="status">
-      {{ vipVisible ? '当前可浏览普通与 VIP 图片。' : '当前可浏览普通图片，VIP 专属图片需要有效 VIP 权益。' }}
+      {{ isSearch ? (busy && !images.length ? '正在搜索…' : `共 ${total} 张相关图片`) : '所有图片均可浏览，VIP 专属图片下载需要有效 VIP 权益。' }}
     </p>
 
-    <div class="discovery">
+    <div v-if="!isSearch" class="discovery">
       <nav class="categories" aria-label="图片分类">
         <button type="button" :class="{ active: !activeCategory }" @click="selectCategory('')">精选</button>
-        <button v-for="item in categories" :key="item" type="button"
+        <button v-for="item in CATEGORIES" :key="item" type="button"
           :class="{ active: activeCategory === item }" @click="selectCategory(item)">
           {{ item }}
         </button>
@@ -213,14 +291,14 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="!images.length && !busy && !error" class="empty" role="status">
-      {{ activeCategory ? `「${activeCategory}」分类下还没有图片。` : '当前可见范围内还没有图片。' }}
+      {{ keyword ? `没有找到与「${keyword}」相关的图片。` : activeCategory ? `「${activeCategory}」分类下还没有图片。` : '当前可见范围内还没有图片。' }}
     </p>
 
     <section v-if="images.length" class="masonry" aria-label="公共图片列表">
       <article v-for="image in images" :key="image.id" class="tile">
         <div class="tile-media" :style="{ aspectRatio: aspectRatio(image) }" role="link" tabindex="0"
           :aria-label="`查看图片详情：${image.name}`" @click="openDetail(image)" @keydown.enter="openDetail(image)">
-          <img v-if="!failedIds.has(image.id)" :src="image.thumbnailUrl || image.originalUrl" :alt="image.name"
+          <img v-if="!failedIds.has(image.id) && image.thumbnailUrl" :src="image.thumbnailUrl" :alt="image.name"
             loading="lazy" @error="markFailed(image.id)" />
           <div v-else class="tile-fallback">图片暂不可预览</div>
           <span v-if="image.vipOnly" class="vip">VIP</span>
@@ -238,18 +316,17 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="tile-overlay">
-            <span class="tile-category">{{ image.category || '未分类' }}</span>
+            <span class="tile-category">{{ image.categories.join(' · ') || '未分类' }}</span>
             <h2>{{ image.name }}</h2>
           </div>
-          <a v-if="image.vipOnly !== 1" class="tile-download" :href="image.originalUrl" target="_blank"
-            rel="noopener noreferrer" download @click.stop>
+          <button v-if="canDownload(image)" class="tile-download" type="button" @click.stop="downloadImage(image)">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M8 2.5v7m0 0 2.8-2.8M8 9.5 5.2 6.7M3 12.5h10" stroke="currentColor" stroke-width="1.5"
                 stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             下载
-          </a>
-          <span v-else class="tile-download is-locked" title="VIP 专属图片不提供下载" @click.stop>
+          </button>
+          <span v-else class="tile-download is-locked" title="VIP 专属图片需要有效 VIP 权益才能下载" @click.stop>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <rect x="3.5" y="7" width="9" height="6.5" rx="1.4" stroke="currentColor" stroke-width="1.4" />
               <path d="M5.8 7V5.2a2.2 2.2 0 0 1 4.4 0V7" stroke="currentColor" stroke-width="1.4" />
@@ -365,12 +442,15 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-height: 32px;
   padding: 0 12px;
+  border: 0;
   border-radius: 8px;
   background: rgb(255 255 255 / 94%);
   color: #20242a;
+  font-family: inherit;
   font-size: 0.76rem;
   font-weight: 600;
   text-decoration: none;
+  cursor: pointer;
   opacity: 0;
   transition: opacity 0.18s ease, background 0.18s ease;
 }

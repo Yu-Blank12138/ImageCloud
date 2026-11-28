@@ -53,10 +53,11 @@ public class Image {
     private String description;
 
     /**
-     * 图片大分类，最多 16 个字符，未分类时为空。
+     * 图片分类列表，元素取自分类闭集，最多 5 个；无主题或未指定分类时为 ["其它"]。
+     * 业务服务负责去空白、去重、数量限制与闭集校验。
      */
-    @TableField("category")
-    private String category;
+    @TableField(value = "categories", typeHandler = JacksonTypeHandler.class)
+    private List<String> categories;
 
     /**
      * 标签字符串列表，无标签时写入空列表，每个标签最多 20 个字符。
@@ -114,7 +115,7 @@ public class Image {
     private Integer height;
 
     /**
-     * VIP 查看限制，0 表示无 VIP 限制，1 表示仅有效 VIP 可查看，仍需校验空间权限。
+     * VIP 下载限制，0 表示无限制，1 表示仅有效 VIP 或管理员可下载原图；不影响列表与详情可见性。
      */
     @TableField("vip_only")
     private Integer vipOnly;

@@ -1,15 +1,16 @@
 package com.blank.imagecloud.service.impl;
 
 import com.blank.imagecloud.common.ThrowUtils;
-import com.blank.imagecloud.config.UnsplashImportProperties;
+import com.blank.imagecloud.config.properties.UnsplashImportProperties;
 import com.blank.imagecloud.constant.ImageConstant;
 import com.blank.imagecloud.exception.ErrorCode;
+import com.blank.imagecloud.mapper.ImageImportCursorMapper;
 import com.blank.imagecloud.models.dto.image.AdminImageImportRequest;
-import com.blank.imagecloud.models.dto.image.ImageImportItem;
-import com.blank.imagecloud.models.dto.image.UnsplashImageCandidate;
+import com.blank.imagecloud.models.dto.other.ImageImportItem;
+import com.blank.imagecloud.models.dto.other.UnsplashImageCandidate;
 import com.blank.imagecloud.models.vo.image.ImageUploadVo;
-import com.blank.imagecloud.models.vo.image.ImportFailureVo;
-import com.blank.imagecloud.models.vo.image.ImportProgressVo;
+import com.blank.imagecloud.models.vo.others.ImportFailureVo;
+import com.blank.imagecloud.models.vo.others.ImportProgressVo;
 import com.blank.imagecloud.service.BatchImageImportService;
 import com.blank.imagecloud.service.ImageService;
 import com.blank.imagecloud.utils.InMemoryMultipartFile;
@@ -55,27 +56,31 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
     private final UnsplashImportProperties properties;
     private final CosManager cosManager;
     private final ImageService imageService;
+    private final ImageImportCursorMapper imageImportCursorMapper;
     private final TaskExecutor taskExecutor;
 
     /**
-     * 注入抓取器、配置、存储与图片服务，并显式指定 Spring Boot 自动配置的任务执行器。
+     * 注入抓取器、配置、存储、图片服务与导入游标访问器，并显式指定 Spring Boot 自动配置的任务执行器。
      * 容器中同时存在 taskScheduler，必须用 @Qualifier 消除歧义。
      *
      * @param unsplashScraper Unsplash 抓取器
      * @param properties 批量导入配置
      * @param cosManager 图片上传与对象存储业务类
      * @param imageService 图片服务
+     * @param imageImportCursorMapper 导入主题游标的数据访问接口
      * @param taskExecutor 用于异步执行导入任务的应用线程池
      */
     public BatchImageImportServiceImpl(UnsplashScraper unsplashScraper,
                                        UnsplashImportProperties properties,
                                        CosManager cosManager,
                                        ImageService imageService,
+                                       ImageImportCursorMapper imageImportCursorMapper,
                                        @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor) {
         this.unsplashScraper = unsplashScraper;
         this.properties = properties;
         this.cosManager = cosManager;
         this.imageService = imageService;
+        this.imageImportCursorMapper = imageImportCursorMapper;
         this.taskExecutor = taskExecutor;
     }
 
@@ -129,11 +134,15 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
      */
     private void runImport(Long operatorId, String query, int count, SseEmitter emitter, AtomicBoolean cancelled) {
         log.info("Batch image import started: operatorId={}, query={}, count={}", operatorId, query, count);
+        // 读取该主题的历史游标，从上次抓取位置之后继续，避免每次重复扫描同一批图片。
+        Integer storedOffset = imageImportCursorMapper.selectImportOffset(query);
+        int skip = storedOffset == null ? 0 : storedOffset;
         send(emitter, cancelled, "progress",
-                progress("SEARCH", 2, 0, 0, 0, 0, "正在打开 Unsplash 搜索页", null));
+                progress("SEARCH", 2, 0, 0, 0, 0,
+                        skip > 0 ? "正在从第 " + skip + " 张之后继续抓取" : "正在打开 Unsplash 搜索页", null));
 
         // 抓取阶段占进度条前 30%，详情补全按已处理数量递增。
-        List<UnsplashImageCandidate> candidates = unsplashScraper.scrape(query, count, (done, total) -> {
+        List<UnsplashImageCandidate> candidates = unsplashScraper.scrape(query, count, skip, (done, total) -> {
             int percent = total <= 0 ? 5 : 5 + (int) Math.round(25.0 * done / total);
             send(emitter, cancelled, "progress",
                     progress("DETAIL", percent, done, total, 0, 0, "正在读取图片作者与标签", null));
@@ -141,6 +150,15 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
         if (cancelled.get()) {
             return;
         }
+        if (candidates.isEmpty()) {
+            log.info("Batch image import reached the end: operatorId={}, query={}, skip={}", operatorId, query, skip);
+            send(emitter, cancelled, "done",
+                    progress("DONE", 100, 0, 0, 0, 0, "该主题已抓完，没有新的图片", List.of()));
+            complete(emitter);
+            return;
+        }
+        // 游标按本次实际扫描的候选数量单调前进，失败或重复的条目也计入，保证下次不会原地重扫。
+        int nextOffset = skip + candidates.size();
 
         Set<String> imported = imageService.findImportedSourceUrls(
                 candidates.stream().map(UnsplashImageCandidate::getSourceUrl).toList());
@@ -150,11 +168,11 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
         int skipped = candidates.size() - pending.size();
         int total = pending.size();
         if (total == 0) {
-            log.info("Batch image import found nothing new: operatorId={}, query={}, skipped={}",
-                    operatorId, query, skipped);
+            saveImportOffset(query, nextOffset);
+            log.info("Batch image import found nothing new: operatorId={}, query={}, skipped={}, nextOffset={}",
+                    operatorId, query, skipped, nextOffset);
             send(emitter, cancelled, "done",
-                    progress("DONE", 100, 0, 0, 0, 0,
-                            skipped > 0 ? "没有新的图片，候选图片均已导入" : "没有搜索到可导入的免费图片", List.of()));
+                    progress("DONE", 100, 0, 0, 0, 0, "没有新的图片，候选图片均已导入", List.of()));
             complete(emitter);
             return;
         }
@@ -174,7 +192,7 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
                 InMemoryMultipartFile file = new InMemoryMultipartFile(
                         "file", buildFilename(candidate), "image/jpeg", bytes);
                 ImageUploadVo uploaded = cosManager.uploadImage(file, ImageConstant.DEFAULT_STORAGE_PREFIX);
-                imageService.createByImport(operatorId, buildItem(candidate, uploaded, name, query));
+                imageService.createByImport(operatorId, buildItem(candidate, uploaded, name));
                 succeeded++;
             } catch (Exception exception) {
                 failed++;
@@ -191,29 +209,41 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
                             "已导入 " + succeeded + " 张，失败 " + failed + " 张", null));
         }
 
-        log.info("Batch image import finished: operatorId={}, query={}, succeeded={}, failed={}, skipped={}",
-                operatorId, query, succeeded, failed, skipped);
+        saveImportOffset(query, nextOffset);
+        log.info("Batch image import finished: operatorId={}, query={}, succeeded={}, failed={}, skipped={}, nextOffset={}",
+                operatorId, query, succeeded, failed, skipped, nextOffset);
         String message = "导入完成，成功 " + succeeded + " 张，失败 " + failed + " 张"
-                + (skipped > 0 ? "，跳过已导入 " + skipped + " 张" : "");
+                + (skipped > 0 ? "，跳过已重复 " + skipped + " 张" : "")
+                + (skip > 0 ? "，本次从第 " + skip + " 张之后继续" : "");
         send(emitter, cancelled, "done",
                 progress("DONE", 100, total, total, succeeded, failed, message, failures));
         complete(emitter);
     }
 
     /**
-     * 组装入库数据，作者信息拼接在说明中，分类优先取第一个主题的中文映射。
+     * 保存主题候选偏移量，记录本次导入后下次应跳过的位置。
+     *
+     * @param query 搜索关键词
+     * @param nextOffset 下次抓取时需要跳过的免费候选数量
+     */
+    private void saveImportOffset(String query, int nextOffset) {
+        imageImportCursorMapper.upsertImportOffset(query, nextOffset);
+        log.info("Import cursor saved: query={}, nextOffset={}", query, nextOffset);
+    }
+
+    /**
+     * 组装入库数据，作者信息拼接在说明中，分类由详情页主题映射而来。
      *
      * @param candidate 已补全的候选图片
      * @param uploaded 对象存储返回的图片信息
      * @param name 已截断的图片名称
-     * @param query 搜索关键词，用于分类兜底
      * @return 可直接入库的图片数据
      */
-    private ImageImportItem buildItem(UnsplashImageCandidate candidate, ImageUploadVo uploaded, String name, String query) {
+    private ImageImportItem buildItem(UnsplashImageCandidate candidate, ImageUploadVo uploaded, String name) {
         ImageImportItem item = new ImageImportItem();
         item.setName(name);
         item.setDescription(buildDescription(candidate));
-        item.setCategory(UnsplashCategoryMapper.resolve(candidate.getTopics(), query));
+        item.setCategories(UnsplashCategoryMapper.resolveAll(candidate.getTopics()));
         item.setTags(normalizeTags(candidate.getTags()));
         item.setSourceUrl(candidate.getSourceUrl());
         item.setOriginalObjectKey(uploaded.getOriginalObjectKey());

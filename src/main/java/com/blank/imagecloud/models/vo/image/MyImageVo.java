@@ -24,8 +24,8 @@ public class MyImageVo {
     @Schema(description = "图片说明", nullable = true)
     String description;
 
-    @Schema(description = "图片大分类", nullable = true)
-    String category;
+    @Schema(description = "图片分类列表，至少包含一个元素，无主题时为「其它」")
+    List<String> categories;
 
     @Schema(description = "标签列表，无标签时为空数组")
     List<String> tags;

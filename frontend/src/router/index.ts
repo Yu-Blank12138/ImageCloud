@@ -30,6 +30,7 @@ const router = createRouter({
         { path: 'workspace', name: 'workspace', component: () => import('../views/MyImagesView.vue'), meta: { title: '我的图库', section: '我的空间' } },
         { path: 'favorites', name: 'my-favorites', component: () => import('../views/MyFavoritesView.vue'), meta: { title: '我的收藏', section: '我的空间' } },
         { path: 'explore', name: 'explore', component: () => import('../views/GalleryView.vue'), meta: { title: '公共图库', section: '发现' } },
+        { path: 'search', name: 'search', component: () => import('../views/GalleryView.vue'), meta: { title: '图片搜索', section: '发现' } },
         { path: 'image/:id', name: 'image-detail', component: () => import('../views/ImageDetailView.vue'), meta: { title: '图片详情', section: '发现' } },
         { path: 'teams', name: 'teams', component: WorkspaceView, meta: { title: '团队空间', section: '团队' } },
         { path: 'admin/images', name: 'admin-images', component: () => import('../views/AdminImagesView.vue'), meta: { title: '图片管理', section: '管理' } },

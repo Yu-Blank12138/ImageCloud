@@ -23,7 +23,7 @@ public class ImageQueryRequest extends PageRequest {
     private String spaceName;
 
     @Size(max = ImageConstant.NAME_MAX_LENGTH)
-    @Schema(description = "可选名称片段，按字面包含匹配，最多 16 字符")
+    @Schema(description = "可选名称片段，按字面包含匹配，最多 64 字符")
     private String name;
 
     @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)

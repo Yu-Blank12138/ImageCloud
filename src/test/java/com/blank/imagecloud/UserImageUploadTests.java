@@ -1,7 +1,7 @@
 package com.blank.imagecloud;
 
 import com.blank.imagecloud.config.CosConfig;
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.exception.BusinessException;
 import com.blank.imagecloud.exception.ErrorCode;

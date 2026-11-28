@@ -2,7 +2,7 @@ package com.blank.imagecloud.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.blank.imagecloud.common.ThrowUtils;
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.constant.AuthConstant;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.exception.ErrorCode;

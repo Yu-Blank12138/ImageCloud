@@ -1,4 +1,4 @@
-package com.blank.imagecloud.models.dto.image;
+package com.blank.imagecloud.models.dto.other;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -25,9 +25,9 @@ public class ImageImportItem {
     private String description;
 
     /**
-     * 图片大分类，最多 16 个字符。
+     * 图片分类列表，元素取自分类闭集，最多 5 个；无主题时为 ["其它"]。
      */
-    private String category;
+    private List<String> categories;
 
     /**
      * 图片标签列表，每个标签最多 20 个字符。

@@ -7,9 +7,11 @@ import { getActiveSession, invalidateSession } from '../auth/session'
 import { deleteMyImage, fetchMyImages, updateMyImage, type MyImage, type MyImagePage, type MyImageQuery } from '../images/mine'
 import { saveImage, type ImageFields } from '../images/admin'
 import { countHanCharacters } from '../images/form'
-import { rememberGalleryImages } from '../images/galleryCache'
+import { IMAGE_CATEGORIES, MAX_IMAGE_CATEGORIES } from '../images/categories'
 import { useAutoDismiss } from '../utils/autoDismiss'
 import AdminImagePreview from '../components/AdminImagePreview.vue'
+import CategoryPicker from '../components/CategoryPicker.vue'
+import TagInput from '../components/TagInput.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageSizeSelect from '../components/PageSizeSelect.vue'
 import UserTime from '../components/UserTime.vue'
@@ -132,19 +134,19 @@ function flagClass(item: MyImage) {
   return ['is-pending', 'is-approved', 'is-rejected'][item.auditStatus] ?? 'is-pending'
 }
 
+/** 把字节数格式化为便于阅读的体积文案，用于编辑弹窗的档案信息。 */
+function fileSizeLabel(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
 /**
- * 打开图片详情；详情页复用列表数据，本人图库需补充当前登录者为上传者。
+ * 打开图片详情；详情页按 ID 重新加载，本人图库沿用 from 标记返回入口。
  *
  * @param item 当前页中的本人图片
  */
 function openDetail(item: MyImage) {
-  const account = getActiveSession()?.user
-  if (!account) return
-  // 本人图库接口不返回上传者摘要，用当前登录账号补齐展示所需的昵称与 ID。
-  rememberGalleryImages([{
-    ...item,
-    uploader: { id: account.id, displayName: account.displayName ?? null, avatarUrl: null },
-  }])
   void router.push({ name: 'image-detail', params: { id: item.id }, query: { from: 'workspace' } })
 }
 
@@ -188,7 +190,9 @@ function parseTags(value: string) {
 // ===== 编辑弹窗 =====
 const editDialog = ref<HTMLDialogElement | null>(null)
 const editTarget = ref<MyImage | null>(null)
-const editDraft = reactive({ name: '', category: '', description: '', tags: '', vipOnly: false })
+// 预览图加载失败时回退到占位文案，避免编辑弹窗出现破图。
+const previewBroken = ref(false)
+const editDraft = reactive({ name: '', categories: [] as string[], description: '', tags: '', vipOnly: false })
 const editError = ref('')
 const saving = ref(false)
 
@@ -201,11 +205,12 @@ function openEdit(item: MyImage) {
   if (busy.value) return
   editTarget.value = item
   editDraft.name = item.name
-  editDraft.category = item.category ?? ''
+  editDraft.categories = [...item.categories]
   editDraft.description = item.description ?? ''
   editDraft.tags = item.tags.join('\n')
   editDraft.vipOnly = item.vipOnly === 1
   editError.value = ''
+  previewBroken.value = false
   editDialog.value?.showModal()
 }
 
@@ -223,14 +228,15 @@ async function submitEdit() {
   if (!target || saving.value) return
   editError.value = ''
   const name = editDraft.name.trim()
-  const category = editDraft.category.trim()
+  const categories = [...editDraft.categories]
   const description = editDraft.description.trim()
   let tags: string[]
   try {
     if (!name) throw new Error('请填写图片名称。')
     if (name.length > 64) throw new Error('名称最多 64 个字符。')
     if (countHanCharacters(name) > 10) throw new Error('名称中的中文最多 10 个字。')
-    if (category.length > 16) throw new Error('分类最多 16 个字符。')
+    if (categories.length > 5) throw new Error('分类最多选择 5 个。')
+    if (categories.some(item => item.length > 16)) throw new Error('分类最多 16 个字符。')
     if (description.length > 256) throw new Error('说明最多 256 个字符。')
     tags = parseTags(editDraft.tags)
   } catch (cause) {
@@ -239,7 +245,7 @@ async function submitEdit() {
   }
   saving.value = true
   try {
-    const fields: ImageFields = { name, category, description, tags, vipOnly: editDraft.vipOnly ? 1 : 0 }
+    const fields: ImageFields = { name, categories, description, tags, vipOnly: editDraft.vipOnly ? 1 : 0 }
     // 管理员走管理端接口，保存后自动通过审核；普通用户走用户接口，保存后重新进入待审核。
     if (isAdmin.value) {
       await saveImage(target.id, fields, accessKey.value, new AbortController().signal)
@@ -385,7 +391,7 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
         <div class="shot-info">
           <h2 :title="item.name">{{ item.name }}</h2>
           <p class="shot-meta">
-            {{ item.width }} × {{ item.height }} · {{ item.format }}<template v-if="item.category"> · {{ item.category }}</template>
+            {{ item.width }} × {{ item.height }} · {{ item.format }}<template v-if="item.categories.length"> · {{ item.categories.join(' · ') }}</template>
           </p>
           <p v-if="item.auditStatus === 2 && item.auditMessage" class="shot-reason" :title="item.auditMessage">
             未通过：{{ item.auditMessage }}
@@ -421,31 +427,82 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
       </div>
     </footer>
 
-    <dialog ref="editDialog" class="edit-dialog" aria-labelledby="edit-title" @cancel.prevent="closeEdit">
-      <form class="edit-body" @submit.prevent="submitEdit">
+    <dialog ref="editDialog" class="edit-dialog is-editor" aria-labelledby="edit-title" @cancel.prevent="closeEdit">
+      <form class="edit-body edit-sheet" @submit.prevent="submitEdit">
         <header class="edit-head">
-          <h2 id="edit-title">编辑图片</h2>
-          <p v-if="editTarget" class="edit-id">图片 ID {{ editTarget.id }}</p>
+          <div>
+            <p class="edit-eyebrow">Library · Edit</p>
+            <h2 id="edit-title">编辑图片</h2>
+          </div>
+          <button type="button" class="edit-close" aria-label="关闭编辑" :disabled="saving" @click="closeEdit">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
         </header>
-        <div class="edit-fields">
-          <label>名称<input v-model="editDraft.name" maxlength="64" required /></label>
-          <label>分类<input v-model="editDraft.category" maxlength="16" /></label>
-          <label class="is-wide">说明<textarea v-model="editDraft.description" maxlength="256" rows="3" /></label>
-          <label class="is-wide">标签
-            <textarea v-model="editDraft.tags" rows="3" placeholder="一行一个标签，每项最多 20 个字符" />
-          </label>
-          <label class="check is-wide">
-            <input v-model="editDraft.vipOnly" type="checkbox" />仅有效 VIP 可查看
-          </label>
+
+        <div class="edit-main">
+          <div v-if="editTarget" class="edit-summary">
+            <div class="summary-thumb">
+              <img v-if="!previewBroken && (editTarget.thumbnailUrl || editTarget.originalUrl)"
+                :src="editTarget.thumbnailUrl || editTarget.originalUrl" :alt="editTarget.name"
+                @error="previewBroken = true" />
+              <span v-else class="summary-empty">无预览</span>
+            </div>
+            <div class="summary-meta">
+              <p class="summary-plate">PLATE {{ editTarget.id.slice(-4).toUpperCase() }}</p>
+              <p class="summary-line">
+                {{ editTarget.width }} × {{ editTarget.height }} · {{ editTarget.format.toUpperCase() }} ·
+                {{ fileSizeLabel(editTarget.fileSize) }}
+              </p>
+              <p class="summary-line">上传于 <UserTime :value="editTarget.createdAt" /></p>
+              <p v-if="editTarget.auditStatus === 2 && editTarget.auditMessage" class="summary-reason">
+                未通过：{{ editTarget.auditMessage }}
+              </p>
+            </div>
+            <span class="shot-flag summary-flag" :class="flagClass(editTarget)">{{ flagText(editTarget) }}</span>
+          </div>
+
+          <div class="edit-fields">
+            <section class="edit-section">
+              <h3>基本资料</h3>
+              <label>名称<input v-model="editDraft.name" maxlength="64" required /></label>
+              <div class="edit-field">
+                <span>分类</span>
+                <CategoryPicker v-model="editDraft.categories" :options="IMAGE_CATEGORIES"
+                  :max="MAX_IMAGE_CATEGORIES" :disabled="saving" />
+                <small class="hint">可多选，最多 5 个；不选则默认归入「其它」。</small>
+              </div>
+            </section>
+
+            <section class="edit-section">
+              <h3>文字信息</h3>
+              <label>说明<textarea v-model="editDraft.description" maxlength="256" rows="4" /></label>
+              <div class="edit-field">
+                <span>标签</span>
+                <TagInput v-model="editDraft.tags" :disabled="saving" />
+              </div>
+            </section>
+
+            <section class="edit-section">
+              <h3>可见范围</h3>
+              <label class="check"><input v-model="editDraft.vipOnly" type="checkbox" />仅有效 VIP 可查看</label>
+            </section>
+          </div>
         </div>
-        <p class="edit-hint">
-          {{ isAdmin ? '管理员修改后自动通过审核，图片保持公开。' : '保存后图片会重新进入待审核，审核通过前不在公共图库展示。' }}
-        </p>
-        <p v-if="editError" class="edit-error" role="alert">{{ editError }}</p>
-        <div class="edit-actions">
-          <button type="button" class="ghost-btn" :disabled="saving" @click="closeEdit">取消</button>
-          <button type="submit" class="primary-btn" :disabled="saving">{{ saving ? '正在保存…' : '保存' }}</button>
-        </div>
+
+        <footer class="edit-foot">
+          <div class="foot-copy">
+            <p class="edit-hint">
+              {{ isAdmin ? '管理员修改后自动通过审核，图片保持公开。' : '保存后图片会重新进入待审核，审核通过前不在公共图库展示。' }}
+            </p>
+            <p v-if="editError" class="edit-error" role="alert">{{ editError }}</p>
+          </div>
+          <div class="edit-actions">
+            <button type="button" class="ghost-btn" :disabled="saving" @click="closeEdit">取消</button>
+            <button type="submit" class="primary-btn" :disabled="saving">{{ saving ? '正在保存…' : '保存' }}</button>
+          </div>
+        </footer>
       </form>
     </dialog>
 
@@ -600,14 +657,27 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 .grid[aria-busy='true'] { opacity: 0.55; transition: opacity 0.2s ease; }
 
 /* 卡片沿用图片管理页的版式：整图可点开详情，信息与操作按钮依次排列。 */
-.shot { display: grid; gap: 11px; min-width: 0; animation: rise 0.55s cubic-bezier(0.22, 0.7, 0.3, 1) both; }
+.shot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; min-width: 0; animation: rise 0.55s cubic-bezier(0.22, 0.7, 0.3, 1) both; }
 
-.shot-media { position: relative; overflow: hidden; border-radius: 12px; background: var(--surface-muted); }
+.shot-media { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 12px; background: var(--surface-muted); }
 
 .shot-media :deep(.image-preview) {
+  position: relative;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
   background: var(--surface-muted);
   transition: transform 0.6s cubic-bezier(0.22, 0.7, 0.3, 1);
+}
+
+/* 缩略图固定在 4:3 容器内裁切，避免按原始比例撑破卡片。 */
+.shot-media :deep(.image-preview) img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .shot:hover .shot-media :deep(.image-preview) { transform: scale(1.025); }
@@ -633,7 +703,7 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 .shot:hover .shot-open,
 .shot:focus-within .shot-open { opacity: 1; }
 
-.shot-info { display: grid; gap: 5px; }
+.shot-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
 
 .shot-info h2 {
   overflow: hidden;
@@ -682,15 +752,17 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 .link-button.is-danger { color: var(--danger); }
 .link-button:disabled { cursor: wait; opacity: 0.5; }
 
-/* 编辑与删除共用同一套弹窗容器，宽度随视口收缩。 */
+/* 编辑与删除共用同一套弹窗容器，编辑使用更宽的档案卡版式。 */
 .edit-dialog {
   width: min(560px, calc(100vw - 32px));
+  max-height: min(88svh, 860px);
   padding: 0;
+  overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 3px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 32px 80px rgb(17 19 24 / 22%);
+  box-shadow: 0 40px 90px rgb(17 19 24 / 25%);
 }
 
 .edit-dialog::backdrop { background: rgb(17 19 24 / 45%); }
@@ -698,9 +770,116 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 .edit-head h2 { margin: 0; font-family: var(--font-display); font-size: 1.3rem; font-weight: 600; }
 .edit-id { margin: 4px 0 0; color: var(--faint); font-size: 0.75rem; }
 
-.edit-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+/* 编辑弹窗：左侧装裱预览，右侧分组字段，底部固定操作区。 */
+.edit-dialog.is-editor {
+  width: min(720px, calc(100vw - 32px));
+  height: min(760px, 88svh);
+  max-height: 88svh;
+  overflow: hidden;
+  border-color: var(--line-strong);
+  box-shadow: 0 70px 130px -50px rgb(17 19 24 / 55%);
+}
+/* 仅在对话框打开时启用 flex，避免覆盖原生 dialog 关闭时的 display: none。 */
+.edit-dialog.is-editor[open] { display: flex; }
+.edit-dialog.is-editor::backdrop { background: rgb(17 19 24 / 46%); backdrop-filter: blur(3px); }
+
+.edit-sheet { display: flex; flex: 1; flex-direction: column; gap: 0; min-height: 0; padding: 0; }
+.edit-sheet .edit-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: clamp(18px, 2.6vw, 28px) clamp(20px, 3vw, 32px) 16px;
+  border-bottom: 1px solid var(--line);
+}
+.edit-sheet .edit-head h2 { font-size: clamp(1.4rem, 2.4vw, 1.8rem); letter-spacing: 0.01em; }
+.edit-eyebrow { margin: 0 0 6px; color: var(--faint); font-size: 0.64rem; letter-spacing: 0.22em; text-transform: uppercase; }
+.edit-close {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+.edit-close:hover:not(:disabled) { color: var(--ink); border-color: var(--ink); }
+.edit-close:disabled { opacity: 0.5; cursor: default; }
+
+.edit-main {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  flex: 1;
+  min-height: 0;
+  padding: clamp(18px, 2.6vw, 26px);
+  overflow: auto;
+}
+
+/* 顶部档案条：缩略图 + 关键信息，避免占用表单宽度。 */
+.edit-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface-muted);
+}
+.summary-thumb {
+  display: grid;
+  flex: 0 0 96px;
+  place-items: center;
+  height: 72px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.summary-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.summary-empty { color: var(--faint); font-size: 0.7rem; letter-spacing: 0.1em; }
+.summary-meta { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.summary-plate { margin: 0; color: var(--faint); font-size: 0.62rem; letter-spacing: 0.2em; }
+.summary-line {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.summary-reason { margin: 2px 0 0; color: #b42318; font-size: 0.72rem; line-height: 1.5; }
+.summary-flag { flex: none; align-self: flex-start; }
+
+.edit-fields { display: grid; gap: 20px; width: 100%; min-width: 0; }
+.edit-section { display: grid; gap: 14px; min-width: 0; }
+.edit-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+}
+.edit-section h3::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 
 .edit-fields label {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+/* 分类与标签使用自定义控件，容器样式与普通字段保持一致。 */
+.edit-fields .edit-field {
   display: grid;
   gap: 6px;
   color: var(--muted);
@@ -709,15 +888,16 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
   letter-spacing: 0.06em;
 }
 
-.edit-fields .is-wide { grid-column: 1 / -1; }
+.edit-fields .hint { color: var(--muted); font-size: 0.75rem; font-weight: 400; letter-spacing: normal; line-height: 1.5; }
 
 .edit-fields input:not([type='checkbox']),
+.edit-fields select,
 .edit-fields textarea {
   width: 100%;
   min-height: 42px;
   padding: 9px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -727,15 +907,28 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 }
 
 .edit-fields input:focus,
+.edit-fields select:focus,
 .edit-fields textarea:focus {
   border-color: var(--accent);
   outline: none;
-  box-shadow: 0 0 0 3px rgb(37 99 235 / 12%);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .edit-fields .check { display: flex; align-items: center; gap: 8px; letter-spacing: normal; }
 .edit-fields .check input { width: 18px; height: 18px; }
 
+.edit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 16px clamp(20px, 3vw, 32px);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.foot-copy { display: grid; gap: 6px; min-width: 0; }
+.edit-foot .edit-actions { margin-left: auto; }
 .edit-hint { margin: 0; color: var(--faint); font-size: 0.76rem; line-height: 1.5; }
 .edit-error { margin: 0; color: var(--danger); font-size: 0.8rem; }
 .delete-text { margin: 0; color: var(--muted); font-size: 0.85rem; line-height: 1.6; }
@@ -775,6 +968,12 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
+@media (max-width: 760px) {
+  .edit-dialog.is-editor { width: calc(100vw - 24px); }
+  .summary-thumb { flex-basis: 72px; height: 56px; }
+  .edit-foot { align-items: flex-start; }
+}
+
 @media (max-width: 720px) {
   .toolbar { align-items: stretch; }
   .status-tabs { overflow-x: auto; }
@@ -783,7 +982,6 @@ onBeforeUnmount(() => { disposed = true; request?.abort() })
   .filters input { width: 100%; }
   .pager { justify-content: space-between; }
   .pager-total { margin-right: 0; }
-  .edit-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

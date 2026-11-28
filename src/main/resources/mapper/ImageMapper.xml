@@ -26,4 +26,43 @@
         ORDER BY uploader_id, rn
     </select>
 
+    <!--
+        批量累加图片浏览量：按图片 ID 分别累加 Redis 增量刷库任务读取到的增量。
+        CASE 分支与 WHERE id IN 的成员一一对应，每行必命中一个分支，无需 ELSE。
+        is_delete = 0 跳过逻辑删除图片，其增量视为已消费。
+    -->
+    <update id="batchIncreaseViewCount">
+        UPDATE image
+        SET view_count = view_count +
+            CASE id
+            <foreach collection="deltas" item="delta">
+                WHEN #{delta.id} THEN #{delta.delta}
+            </foreach>
+            END
+        WHERE id IN
+        <foreach collection="deltas" item="delta" open="(" separator="," close=")">
+            #{delta.id}
+        </foreach>
+        AND is_delete = 0
+    </update>
+
+    <!--
+        ES 不可用时的相关图片兜底查询：只要与源图共享任意一个标签即视为相关。
+        audit_status = 1 保证只推荐已审核图片，is_delete = 0 跳过逻辑删除。
+    -->
+    <select id="selectRelatedIdsByTags" resultType="java.lang.Long">
+        SELECT id
+        FROM image
+        WHERE is_delete = 0
+          AND audit_status = 1
+          AND id &lt;&gt; #{excludeId}
+          AND (
+            <foreach collection="tags" item="tag" separator=" OR ">
+                JSON_CONTAINS(tags, JSON_QUOTE(#{tag}))
+            </foreach>
+          )
+        ORDER BY view_count DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
 </mapper>

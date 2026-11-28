@@ -3,7 +3,7 @@ package com.blank.imagecloud;
 import com.blank.imagecloud.common.CurrentUserContext;
 import com.blank.imagecloud.common.ResultUtil;
 import com.blank.imagecloud.common.ThrowUtils;
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.constant.AuthConstant;
 import com.blank.imagecloud.exception.ErrorCode;
 import com.blank.imagecloud.mapper.UserAccountMapper;

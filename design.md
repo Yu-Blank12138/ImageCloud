@@ -10,7 +10,9 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 | Java 后端 | Java 17、Spring Boot 3.5.16、Spring MVC、Maven Wrapper | 以模块化单体部署，提供 REST API 和 WebSocket 编辑状态推送。 |
 | 接口文档 | springdoc-openapi 2.10.0、Knife4j UI 4.5.0 | springdoc 生成 `/v3/api-docs` 的 OpenAPI 3.0 文档，Knife4j 在 `/doc.html` 展示文档。 |
 | 业务数据 | MySQL、MySQL Connector/J、MyBatis-Plus 3.5.18 的 Spring Boot 3 Starter | 保存账号、空间和成员、图片元数据及版本、编辑租约和图片操作记录。 |
-| 临时状态 | Spring Data Redis、Redis | 保存刷新令牌会话白名单、JWT 撤销记录和 WebSocket 一次性连接票据。 |
+| 临时状态 | Spring Data Redis、Redis | 保存刷新令牌会话白名单、JWT 撤销记录、WebSocket 一次性连接票据，以及相关图片推荐结果的短时缓存。 |
+| 检索索引 | Spring Data Elasticsearch 8.x、Elasticsearch 8.x、IK 分词 | 保存已审核图片的标签、分类、名称与说明，为详情页相关图片提供多字段相关度检索；索引只是派生数据，缺失时回落到 MySQL 标签查询。 |
+| 异步消息 | Spring AMQP、RabbitMQ | 图片写入、修改、删除与审核通过后异步投递索引同步消息，消费端按图片 ID 回查数据库后幂等更新索引。 |
 | 图片文件 | 腾讯云 COS 公有读存储桶、数据万象（CI） | COS 保存原图与派生图，对象以长期地址访问。数据万象执行常规图片编辑和优化，并将结果写回 COS。 |
 
 后端版本以仓库根目录的 `pom.xml` 为准。Spring Boot 3.5.16 支持 Java 17，MyBatis-Plus 使用对应的 Spring Boot 3 Starter。Vue 前端采用 Vite 构建。参考 [Spring Boot 系统要求](https://docs.spring.io/spring-boot/3.5/system-requirements.html)、[MyBatis-Plus 安装文档](https://baomidou.com/en/getting-started/install/) 和 [Vue 官方快速开始](https://vuejs.org/guide/quick-start.html)。
@@ -24,6 +26,7 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 | 实现编辑状态推送 | `org.springframework.boot:spring-boot-starter-websocket` | 使用 Spring MVC 的 WebSocket 支持，由 Spring Boot 3.5.16 管理版本。 |
 | 接入 COS 客户端 | `com.qcloud:cos_api:5.6.227` | 按官方快速入门声明 HTTPS 客户端单例，由 Spring 在容器关闭时调用 `shutdown()`。主配置通过占位变量读取密钥和地域，开发值填写在 `application-dev.yaml` 的 `imagecloud.cos` 下。对象读写、地址拼接与数据万象持久化处理后续通过该 SDK 实现。 |
 | 管理员批量抓取 Unsplash 图片 | `com.microsoft.playwright:playwright:1.65.1` | 驱动无头 Chromium 访问 Unsplash 搜索页与详情页。站点对普通 HTTP 请求启用 Anubis 校验，站内 JSON 接口不可用，因此只能解析浏览器渲染后的 DOM。首次运行需安装 Chromium，命令记录在 `pom.xml` 依赖注释中。 |
+| 相关图片检索 | `org.springframework.boot:spring-boot-starter-data-elasticsearch`、`org.springframework.boot:spring-boot-starter-amqp` | 前者自动配置 ES Java 客户端，后者连接 RabbitMQ 投递索引同步消息，版本均由 Spring Boot 3.5.16 管理。ES 使用 `ik_max_word`/`ik_smart` 分词，服务器需安装对应版本的 IK 插件；未安装时索引创建失败并回落到 MySQL 标签查询。 |
 
 引入 COS SDK 时，用 Java 17 和现有 Spring Boot 基线验证编译与依赖解析，并验证公有读桶上传、长期地址访问和数据万象持久化处理。核对桶所在地域和存储桶类型对数据万象的支持。参考 [Spring Boot Starter 列表](https://docs.spring.io/spring-boot/3.5/reference/using/build-systems.html)、[COS Java SDK 快速入门](https://intl.cloud.tencent.com/zh/document/product/436/10199)、[Java SDK 图片持久化处理](https://cloud.tencent.com/document/product/436/55377) 和 [腾讯云图片基础处理](https://cloud.tencent.com/document/product/460/47483)。
 
@@ -35,7 +38,7 @@ ImageCloud 是面向个人和团队的私有云图库。用户可以上传和查
 
 本人主页与账户设置支持性别、个人简介、邮箱、手机号和出生年月，管理员仅在编辑已有账号时可修改这些字段。历史缺省或 null 回填后未改动的字段不提交，性别用 0 清除，文本用空字符串清除，年月按本地当前年月校验。公开用户主页使用 `/profile/:id`，本人主页提供按 ID 访问入口；公开接口响应在前端按字段白名单投影，不保留和渲染手机号。管理员图片管理位于 `/admin/images`，菜单和路由仅允许 ADMIN，验证服务重试保留该目标。
 
-登录后的页面共用顶部品牌与账号菜单、可收起的左侧导航和右侧内容区。所有用户默认进入 `/workspace` 我的图库，该页与 `/teams` 团队空间仍展示占位内容。`/explore` 公共图库使用独立 `GalleryView`，通过 `POST /api/images/search` 查询已审核可见图片，允许所有已登录角色访问。该搜索接口不用于私有图库或团队空间授权，登录验证失败后的重试仍恢复公共图库目标。
+登录后的页面共用顶部品牌与账号菜单、可收起的左侧导航和右侧内容区。所有用户默认进入 `/workspace` 我的图库，该页与 `/teams` 团队空间仍展示占位内容。`/explore` 公共图库使用独立 `GalleryView`，通过 `POST /api/images/search` 查询已审核图片，列表返回轻量卡片字段；点击卡片后由 `ImageDetailView` 通过 `GET /api/images/{id}` 加载详情，允许所有已登录角色访问。VIP 仅限制原图下载，不限制浏览。该搜索接口不用于私有图库或团队空间授权，登录验证失败后的重试仍恢复公共图库目标。
 
 业务时间在接口中使用无时区的本地日期时间字符串，例如 `2026-11-19T15:30:00`。VIP 到期日期使用本地日期字符串 `YYYY-MM-DD`，到期当天仍然有效，次日起视为已到期；查询范围直接提交本地日期时间值。数据库连接通过 `connectionTimeZone=LOCAL` 和 `forceConnectionTimeZoneToSession=true` 跟随应用本地时区，使数据库默认时间与应用编辑时间一致。前端按本地日期时间展示和提交，前端使用 `normalizeBusinessDateTime` 独立校验日历、补齐省略的秒并保留小数，`businessTimeKey` 只用于等值比较，`localCurrentMonth` 提供出生年月上限。时间组件可见文本和属性均保留秒小数，不附加时区。JWT 签发、有效期及会话的令牌到期字段遵循协议时间戳语义。
 
@@ -51,6 +54,8 @@ flowchart LR
     App["Spring Boot · 模块化单体"]
     DB[(MySQL)]
     Redis[(Redis)]
+    MQ["RabbitMQ 索引同步队列"]
+    ES["Elasticsearch 图片索引"]
     COS["腾讯云 COS · 公有读存储桶"]
     CI["腾讯云数据万象"]
 
@@ -58,6 +63,10 @@ flowchart LR
     App -->|WebSocket 编辑状态| Browser
     App -->|业务数据和编辑租约| DB
     App -->|撤销记录和连接票据| Redis
+    App -->|投递图片 ID| MQ
+    MQ -->|消费后回查数据库| App
+    App -->|写入或删除文档| ES
+    App -->|相关图片候选 ID| ES
     App -->|写入原图并拼接访问地址| COS
     App -->|提交持久化处理规则| CI
     CI <-->|读取源图并写入结果| COS
@@ -82,7 +91,7 @@ Java 包按技术层组织。管理员用户接口放在 `AdminController`，类
 
 共用上传方法 `uploadImage` 除原图、压缩图长期地址外，同时返回数据万象识别的宽高、格式、文件大小和原始文件名。前端在创建或替换图片时通过 `imageMeta` 原样回传这些属性；服务端仅用 `CosManager.parseUploadedImageUrl` 校验 URL 归属并推导对象键，不再访问 COS 读取对象元数据。
 
-管理员批量导入通过 `POST /api/images/admin/import` 触发，使用 `SseEmitter` 推送 `progress` 事件和最终 `done` 事件。`UnsplashScraper` 以无头 Chromium 打开搜索页，读取卡片后逐张请求详情页补全作者、主题和标签；`BatchImageImportServiceImpl` 负责按 `image.source_url` 去重、下载高清图、复用 `CosManager.uploadImage` 转存，并调用 `ImageService.createByImport` 入库，审核按管理员操作自动通过。分类取详情页第一个主题映射的中文名，未命中时退化为查询关键词；单次上限 60 张，同一管理员同时只允许一个任务。`source_url` 仅由导入流程写入，普通上传保持为空。前端使用 `fetch` 读取 SSE 流，因为 `EventSource` 无法携带 `Authorization` 头。
+管理员批量导入通过 `POST /api/images/admin/import` 触发，使用 `SseEmitter` 推送 `progress` 事件和最终 `done` 事件。`UnsplashScraper` 以无头 Chromium 打开搜索页，读取卡片后逐张请求详情页补全作者、主题和标签；`BatchImageImportServiceImpl` 负责按 `image.source_url` 去重、下载高清图、复用 `CosManager.uploadImage` 转存，并调用 `ImageService.createByImport` 入库，审核按管理员操作自动通过。分类取详情页第一个主题映射的中文名，未命中时退化为查询关键词；单次上限 60 张，同一管理员同时只允许一个任务。`source_url` 仅由导入流程写入，普通上传保持为空。同主题重复导入通过 `image_import_cursor` 记录已扫描的免费候选偏移，下次从该位置之后继续抓取，偏移按本次扫描数量单调前进；翻到主题末尾且没有新候选时直接返回“该主题已抓完”。前端使用 `fetch` 读取 SSE 流，因为 `EventSource` 无法携带 `Authorization` 头。
 
 `CosUtil.downloadFile(String)` 使用官方 `GetObjectRequest` 和流式下载接口，返回已打开的 `InputStream`。接口调用方在下载前校验访问权限，取得流后设置 `Content-Type` 和 `Content-Disposition: attachment` 等响应头，通过 try-with-resources 将内容写入 HTTP 响应并关闭输入流以释放 COS 连接。工具类将获取对象时的 SDK 异常转换为业务异常，流读取和响应写入阶段的 I/O 异常由调用方处理。
 
@@ -130,7 +139,7 @@ JSON 响应体中的 `code` 为四位整数，前三位使用 HTTP 状态编号�
 
 ### 认证与空间权限
 
-`user_account` 使用唯一登录账号和密码哈希。平台角色为 `USER`、`VIP` 或 `ADMIN`。VIP 权益要求角色为 `VIP` 且会员尚未到期，到期日期使用年月日，到期当天仍然有效。应用每天零点执行定时任务，把到期日期早于当天（即已过期）的 VIP 账号改为 `USER` 并清空到期日期，执行失败或停机后由下一次运行补齐。头像展示图单独设置为公开读，保存并返回不含过期签名的固定 HTTPS URL。逻辑删除沿用 MyBatis-Plus 全局配置。业务时间字段使用 `LocalDateTime` 和 MySQL `DATETIME(3)` 原值保存、查询与返回。数据库通过 `DEFAULT CURRENT_TIMESTAMP(3)` 生成 `created_at`，通过 `DEFAULT (created_at)` 初始化 `edit_time`，通过 `DEFAULT CURRENT_TIMESTAMP(3)` 和 `ON UPDATE CURRENT_TIMESTAMP(3)` 维护 `update_time`。实体映射排除创建时间和更新时间的插入、更新赋值。用户及管理员编辑资料或修改密码时在更新语句中显式设置 `edit_time = CURRENT_TIMESTAMP(3)`，三类审计时间使用同一数据库时钟，逻辑删除通过 MyBatis-Plus 更新删除标记并由数据库刷新更新时间。已有历史日期时间按原值保留。
+`user_account` 使用唯一登录账号和密码哈希。平台角色为 `USER`、`VIP` 或 `ADMIN`。VIP 权益要求角色为 `VIP` 且会员尚未到期，到期日期使用年月日，到期当天仍然有效。应用每天零点执行定时任务，把到期日期早于当天（即已过期）的 VIP 账号改为 `USER` 并清空到期日期，执行失败或停机后由下一次运行补齐。头像展示图单独设置为公开读，保存并返回不含过期签名的固定 HTTPS URL。逻辑删除沿用 MyBatis-Plus 全局配置。业务时间字段使用 `LocalDateTime` 和 MySQL `DATETIME`（秒精度，与现有表一致）原值保存、查询与返回。数据库通过 `DEFAULT CURRENT_TIMESTAMP` 生成 `created_at`，通过 `DEFAULT (created_at)` 初始化 `edit_time`，通过 `DEFAULT CURRENT_TIMESTAMP` 和 `ON UPDATE CURRENT_TIMESTAMP` 维护 `update_time`。实体映射排除创建时间和更新时间的插入、更新赋值。用户及管理员编辑资料或修改密码时在更新语句中显式设置 `edit_time = CURRENT_TIMESTAMP`，三类审计时间使用同一数据库时钟，逻辑删除通过 MyBatis-Plus 更新删除标记并由数据库刷新更新时间。已有历史日期时间按原值保留。
 
 公开注册接口 `POST /api/auth/register` 接收 `account`、`password` 和可选的 `displayName`。账号去除首尾空白后为 3–16 位 ASCII 字母、数字或下划线，保留并区分大小写。密码为 8–32 位，由后端生成带算法标识的密码哈希。新账号默认是正常状态的普通用户。数据库按区分大小写的规则约束登录名唯一性，包含逻辑删除的账号。注册成功返回用户 ID 和保存的账号。
 
@@ -195,9 +204,30 @@ Spring MVC 认证拦截器覆盖 `/api/**`，匿名业务入口为 `POST /api/au
 ### 用户图片条件查询
 
 - `POST /api/images/search` 通过 JSON `ImageQueryRequest` 提交条件，复用 `PageRequest`，默认第 1 页、每页 20 条，最大 100 条。不提供图片 ID、空间 ID、上传者 ID、上传者昵称或账号查询条件。空间条件使用名称 `spaceName`，待空间服务接入；分类、格式、VIP 限制精确匹配，图片名称按字面包含匹配，标签数组内的所有标签同时匹配，创建时间支持包含边界的范围筛选。空白空间名、图片名称、分类、格式及空标签数组不参与筛选。格式转为小写。
-- 服务端固定筛选审核通过且未逻辑删除的记录，非有效 VIP 仅可查询 `vip_only=0`；有效 VIP（到期当天仍有效）及管理员可查询两类图片。权限条件在分页 SQL 中生效，`total` 与列表范围相同，结果按 ID 倒序，响应禁止缓存。
-- 返回 `Response<ImagePageVo>`，分页字段为 `records`、`total`、`page`、`pageSize`，每条 `ImageVo` 仅含 `id`、`uploader`（含 `id`、`displayName`、`avatarUrl` 的上传者公开摘要，账号已注销时为空）、`name`、`description`、`category`、`tags`、`originalUrl`、`thumbnailUrl`、`format`、`fileSize`、`width`、`height`、`vipOnly`、`viewCount`、`createdAt`。上传者摘要按当前页去重后一次批量查询回填，不包含账号、邮箱、性别等个人资料，需要完整资料时仍按 ID 调用用户主页接口。复用已有长期 URL 组装、标签规整、时间范围校验及 API 日志切面。
+- 服务端固定筛选审核通过且未逻辑删除的记录，所有有效登录用户均可查询全部已审核图片。VIP 仅限制原图下载，不限制列表可见性；提交 `vipOnly` 时只作为展示筛选，不改变当前用户的可见范围。筛选条件在分页 SQL 中生效，`total` 与列表范围相同，结果按 ID 倒序，响应禁止缓存。
+- 返回 `Response<ImagePageVo>`，分页字段为 `records`、`total`、`page`、`pageSize`，每条 `ImageVo` 仅含列表卡片渲染所需字段：`id`、`name`、`category`、`thumbnailUrl`、`width`、`height`、`vipOnly`。列表不下发说明、标签、上传者摘要与原图地址，避免一次性传输大字段并向无下载权益的用户暴露原图；完整信息通过详情接口按权益获取。复用已有长期 URL 组装、标签规整、时间范围校验及 API 日志切面。
 - 用户查询请求使用 `spaceName`，后续由空间服务按名称查出当前用户可访问的空间 ID，再约束 `image.space_id`。数据库仍存空间 ID，创建图片时提交空间 ID 的归属语义不变。当前尚无空间表及空间服务，非空空间名称暂返回业务码 `5030` 和“空间名称查询尚未接入空间服务”，不静默忽略条件；未提交空间名时沿用现有查询。空间模块接入后补充名称解析与可见范围约束，当前接口尚不提供个人或团队空间的访问隔离。
+- `GET /api/images/{id}` 返回单张图片详情，已审核图片对所有有效登录用户可见；未审核或未通过的图片仅上传者本人可见，其余情况统一返回 `4040`，避免通过 ID 探测待审核内容。响应为 `ImageDetailVo`：`id`、`uploader`（账号已注销时为空）、`name`、`description`、`category`、`tags`、`previewUrl`、`originalUrl`、`downloadable`、`format`、`fileSize`、`width`、`height`、`vipOnly`、`viewCount`、`createdAt`。
+- 详情页展示统一使用 `previewUrl`，优先指向上传时已存储的压缩图（WebP 质量 80，保持原图分辨率）长期地址，避免每次访问触发数据万象实时转码；历史数据缺少压缩图对象键时回退为按 URL 参数限宽（`imageMogr2/thumbnail/1600x/format/webp/quality/80`）的实时预览地址。无下载权益时 `originalUrl` 为空、`downloadable=false`；上传者本人始终可下载自己的图片，其余用户下载 `vip_only=1` 的图片需要有效 VIP 或管理员身份。响应禁止缓存。
+- 浏览量统计走 Redis 异步累计链路：详情接口仅对已审核图片计数，每次浏览把图片 ID 的增量 `ZINCRBY 1` 到分片 ZSET `imagecloud:image:view-pending:{imageId % 8}`（member 为图片 ID，score 为未刷库增量），Redis 异常时丢弃本次计数并记录 WARN，不影响详情返回；上传者查看自己未过审的图片与管理员详情接口不计数。定时任务 `ViewCountFlushTask` 默认每 60 秒触发一次，由 `ImageService.flushViewCountDeltas` 在 Redis 分布式锁（token + TTL 兜底，锁内时间预算小于 TTL）保护下逐分片消费：按 score 倒序取一批图片，用一条 `CASE id` 批量 UPDATE 在数据库端原子累加 `view_count`，再通过 Lua 脚本原子扣减已刷增量（残余增量保留，防止读取到删除间隙内新写入的增量被误删）。单轮受图片数量与时间双重预算约束，剩余增量留待下一轮渐进消化；批量 UPDATE 失败时中止本轮并保留增量重试，软删图片被 SQL 条件跳过，增量视为已消费。消费速度追不上写入速度、分片积压超过阈值时输出 WARN。浏览量读取仍来自 `image` 表，详情页数值最多滞后一个刷新周期。
+
+### 公共图库关键词搜索
+
+- `POST /api/images/gallery/search` 通过 JSON `ImageSearchRequest` 提交，复用 `ImageQueryRequest` 的筛选字段与 `PageRequest` 分页；`keyword` 必填且最多 64 字符，连续空白折叠，`sort` 只接受 `relevance`（默认，综合相关度）与 `latest`（最新优先）。关键词搜索与条件查询是两个独立入口，`/api/images/search` 不读取关键词。
+- 关键词检索由 `ImageSearchService.searchImageIds` 执行：ES 在标签、分类、名称与说明间召回，权重依次为标签 `6`、分类 `4`、名称 `3`、名称整串短语额外 `2`、说明 `1`，至少命中一项；分类、标签、格式与创建时间范围作为过滤条件与关键词同时生效。`vipOnly` 只是可选的展示筛选，不改变可见范围；VIP 仅限制原图下载。`relevance` 按 `_score` 倒序、同分按 ID 倒序，`latest` 按创建时间倒序、再按 ID 倒序。`from + size` 超过 10000 的深分页不在 ES 执行。
+- 检索只返回候选 ID，服务端按 ID 批量回填 MySQL 并复核审核状态，过滤索引同步窗口内被删除或驳回的图片，同时保持 ES 返回顺序；回填不足时按实际数量返回，不做额外补取。`total` 取 ES 统计值，允许略滞后于数据库。
+- ES 未启用、检索异常或深分页超出窗口时降级为 MySQL 模糊查询：名称与说明按字面包含匹配、标签用 `JSON_SEARCH` 包含匹配，排序退回 ID 或创建时间倒序，不提供相关度。
+- 返回 `Response<ImagePageVo>`，分页字段与条件查询一致，均为卡片渲染字段；响应禁止缓存。
+
+### 相关图片推荐
+
+- `GET /api/images/{id}/related?page=1&pageSize=10` 分页返回与目标图片相关的已审核图片，`page` 从 1 开始，`pageSize` 取 1 到 10，累计最多 30 条，超出部分返回空且 `hasMore=false`。响应为 `RelatedImagePageVo`：`records`、`page`、`pageSize`、`hasMore`。目标图片未审核且请求者不是上传者时返回 `4040`；响应禁止缓存。
+- 索引 `imagecloud_image` 只收录审核通过的图片，`dynamic: strict`，名称与说明使用 IK 分词；`tags` 与 `categories` 为 keyword 字段并带 IK 分词子字段 `text`，供关键词搜索与相关推荐共用；`format`、`vip_only`、`created_at` 用于关键词搜索的过滤与排序。索引不保存审核状态与浏览量——写入前提即审核通过，浏览量随浏览高频变化、不参与排序。索引只是候选筛选器，展示数据仍从 MySQL 回填并按可见性二次过滤。
+- 相关度按用户约定的优先级加权：标签命中 `boost=8`、分类命中 `4`、名称命中 `2`、说明命中 `1`，至少命中一项，按 `_score` 倒序。一次检索预取 40 条候选 ID 并整体缓存，分页只在该有序列表上切片，保证同一缓存周期内各页顺序稳定；回填过滤导致某页不足 10 条时按实际数量返回，不做额外补取。标签在索引与查询时统一转小写，单次检索最多使用 20 个标签。
+- 索引同步通过 RabbitMQ 直连交换机 `imagecloud.image.exchange` 完成，消息体只包含图片 ID，主队列 `imagecloud.image.sync` 消费失败进入停放队列 `imagecloud.image.sync.parking`，不做原地重投。消费端按 ID 回查数据库：记录不存在或未通过审核则删除文档，否则写入文档，因此重复投递是幂等的。
+- 图片创建、导入、本人或管理员修改/删除、审核通过后都会投递同步消息。投递失败或消息丢失只记录日志，不阻塞业务写入；每日 03:30 全量重建索引兜底修复长期漂移。
+- 相关推荐结果在 Redis 按 `imagecloud:image:related:{id}` 缓存 5 分钟，空结果不缓存。ES 不可用或检索异常时返回空集合，调用方回落到 MySQL 标签重叠查询（一次取满 30 条后同样按页切片，只取已审核图片并按浏览量倒序）。
+- 详情页相关图片区块懒加载：区块底部哨兵进入视口（`rootMargin: 240px`）才请求下一页，同时提供「加载更多」按钮作为键盘与无障碍入口；累计 30 条或 `hasMore=false` 后停止观察，切换图片时重置列表并取消在途请求。
 
 ### 我的图库
 

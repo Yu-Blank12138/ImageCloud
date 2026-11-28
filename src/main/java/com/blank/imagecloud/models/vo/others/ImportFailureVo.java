@@ -1,4 +1,4 @@
-package com.blank.imagecloud.models.vo.image;
+package com.blank.imagecloud.models.vo.others;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;

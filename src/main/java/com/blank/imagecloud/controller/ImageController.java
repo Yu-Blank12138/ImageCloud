@@ -9,7 +9,10 @@ import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageImportRequest;
 import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
+import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
+import com.blank.imagecloud.models.vo.image.AdminImageVo;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
@@ -17,7 +20,7 @@ import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
 import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploadResultVo;
-import com.blank.imagecloud.models.vo.image.AdminImageVo;
+import com.blank.imagecloud.models.vo.image.RelatedImagePageVo;
 import com.blank.imagecloud.models.vo.user.UserAvatarUploadVo;
 import com.blank.imagecloud.response.Response;
 import com.blank.imagecloud.service.BatchImageImportService;
@@ -43,6 +46,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -216,7 +220,7 @@ public class ImageController {
      */
     @PostMapping(value = "/search", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "用户条件查询图片", description = "仅返回审核通过且符合当前用户 VIP 权益的图片。"
+    @Operation(summary = "用户条件查询图片", description = "仅返回审核通过的图片；VIP 仅限制原图下载，不影响列表可见性。"
             + "空间条件使用 spaceName，空间服务接入前提交非空名称返回 5030。"
             + "不支持图片 ID、空间 ID、上传者 ID、上传者昵称或账号筛选。"
             + "所有条件同时生效，分类及格式精确匹配，标签全部匹配，默认按图片 ID 倒序。",
@@ -228,6 +232,80 @@ public class ImageController {
         ImagePageVo result = imageService.pageImages(CurrentUserContext.requireUserId(), request);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(result);
+    }
+
+    /**
+     * 按关键词分页搜索公共图库，支持按相关度或最新时间排序。
+     *
+     * @param request 关键词、筛选条件与分页参数
+     * @param response 用于禁止缓存因用户权益不同而变化的结果
+     * @return 图片列表、命中总数及分页参数的业务响应
+     */
+    @PostMapping(value = "/gallery/search", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "公共图库关键词搜索", description = "按 keyword 在标签、分类、名称与说明间按相关度召回，"
+            + "仅返回审核通过的图片；VIP 仅限制原图下载，不影响列表可见性。"
+            + "分类、标签、格式与创建时间范围作为过滤条件同时生效，vipOnly 只是可选的展示筛选。"
+            + "sort 支持 relevance（默认，综合相关度）与 latest（最新优先）。"
+            + "空间条件使用 spaceName，空间服务接入前提交非空名称返回 5030。"
+            + "索引不可用时降级为名称、说明与标签的模糊匹配。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 参数无效；5030 空间名称筛选尚未接入；登录态无效时返回认证错误码。")
+    public Response<ImagePageVo> searchGalleryImages(@Valid @RequestBody ImageSearchRequest request,
+                                                     HttpServletResponse response) {
+        ImagePageVo result = imageService.pageSearchImages(CurrentUserContext.requireUserId(), request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
+    }
+
+    /**
+     * 按 ID 返回公共图片详情，未通过审核的图片仅上传者本人可见。
+     * 无下载权益时不返回原图地址，只返回限宽预览地址。
+     *
+     * @param id 目标图片 ID
+     * @param response 用于禁止缓存随用户权益变化的详情
+     * @return 图片详情及当前用户的下载权益标记
+     */
+    @GetMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "获取公共图片详情",
+            description = "已审核图片对所有登录用户可见，未审核或未通过仅上传者本人可见。"
+                    + "无下载权益时 originalUrl 为空，仅返回限宽预览地址 previewUrl。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 图片 ID 无效；4040 图片不存在或当前用户不可见；登录态无效返回认证错误码。")
+    public Response<ImageDetailVo> getImageDetail(@Parameter(description = "目标图片 ID", example = "7")
+                                                  @PathVariable("id") Long id, HttpServletResponse response) {
+        ImageDetailVo image = imageService.getImageDetail(CurrentUserContext.requireUserId(), id);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(image);
+    }
+
+    /**
+     * 分页查询与目标图片相关的已审核图片。
+     *
+     * @param id 目标图片 ID
+     * @param page 页码，从 1 开始
+     * @param pageSize 每页条数，默认 10，最大 10
+     * @param response 用于禁止缓存随审核结果变化的相关推荐
+     * @return 相关图片分页结果
+     */
+    @GetMapping(value = "/{id}/related", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "获取相关图片",
+            description = "按标签、分类、名称、说明的相关程度分页返回已审核图片，累计最多 30 张。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 参数无效；4040 图片不存在或当前用户不可见。")
+    public Response<RelatedImagePageVo> getRelatedImages(@Parameter(description = "目标图片 ID", example = "7")
+                                                         @PathVariable("id") Long id,
+                                                         @Parameter(description = "页码，从 1 开始", example = "1")
+                                                         @RequestParam(value = "page", defaultValue = "1") int page,
+                                                         @Parameter(description = "每页条数，默认 10，最大 10", example = "10")
+                                                         @RequestParam(value = "pageSize", defaultValue = "10") int pageSize,
+                                                         HttpServletResponse response) {
+        RelatedImagePageVo related = imageService.getRelatedImages(CurrentUserContext.requireUserId(), id, page, pageSize);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(related);
     }
 
     /**

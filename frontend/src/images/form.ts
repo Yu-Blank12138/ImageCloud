@@ -12,7 +12,8 @@ export function imageDraft(image?: AdminImage) {
     name: image?.name ?? '',
     spaceId: image?.spaceId == null ? '' : String(image.spaceId),
     description: image?.description ?? '',
-    category: image?.category ?? '',
+    // 分类为闭集多选，未选择时由后端写入「其它」。
+    categories: image?.categories ?? [],
     // 一行一个标签，保留标签内的逗号。
     tags: image?.tags.join('\n') ?? '',
     vipOnly: image?.vipOnly === 1,
@@ -24,7 +25,8 @@ export function imagePayload(draft: ReturnType<typeof imageDraft>, baseline: Adm
   if (!name || name.length > 64) throw new Error('图片名称必填，最多 64 个字符。')
   if (countHanCharacters(name) > 10) throw new Error('图片名称中的中文最多 10 个字。')
   if (draft.description.length > 256) throw new Error('图片说明最多 256 个字符。')
-  if (draft.category.length > 16) throw new Error('图片分类最多 16 个字符。')
+  if (draft.categories.length > 5) throw new Error('图片分类最多选择 5 个。')
+  if (draft.categories.some(category => category.length > 16)) throw new Error('图片分类最多 16 个字符。')
   const tags = [...new Set(draft.tags.split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
   if (tags.some(tag => tag.length > 20)) throw new Error('每个标签最多 20 个字符。')
   const unchangedSpace = baseline?.spaceId != null && draft.spaceId === String(baseline.spaceId)
@@ -54,7 +56,7 @@ export function imagePayload(draft: ReturnType<typeof imageDraft>, baseline: Adm
   if (!baseline || name !== baseline.name) fields.name = name
   if (spaceId && (!baseline || draft.spaceId !== String(baseline.spaceId ?? ''))) fields.spaceId = spaceId
   if (!baseline || draft.description !== (baseline.description ?? '')) fields.description = draft.description
-  if (!baseline || draft.category !== (baseline.category ?? '')) fields.category = draft.category
+  if (!baseline || JSON.stringify(draft.categories) !== JSON.stringify(baseline.categories ?? [])) fields.categories = draft.categories
   if (!baseline || JSON.stringify(tags) !== JSON.stringify(baseline.tags)) fields.tags = tags
   const vipOnly = draft.vipOnly ? 1 : 0
   if (!baseline || vipOnly !== baseline.vipOnly) fields.vipOnly = vipOnly

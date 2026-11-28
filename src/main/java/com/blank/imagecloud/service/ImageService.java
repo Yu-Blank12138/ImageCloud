@@ -2,17 +2,21 @@ package com.blank.imagecloud.service;
 
 import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
+import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploadResultVo;
 import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
-import com.blank.imagecloud.models.dto.image.ImageImportItem;
+import com.blank.imagecloud.models.dto.other.ImageImportItem;
 import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;
+import com.blank.imagecloud.models.vo.image.ImageVo;
+import com.blank.imagecloud.models.vo.image.RelatedImagePageVo;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Collection;
@@ -100,6 +104,40 @@ public interface ImageService {
     ImagePageVo pageImages(Long viewerId, ImageQueryRequest request);
 
     /**
+     * 分页搜索公共图库图片，按关键词相关度或创建时间排序。
+     *
+     * <p>关键词在标签、分类、名称与说明间召回，其余筛选条件同时生效；
+     * ES 不可用时降级为名称、说明与标签的模糊匹配。仅返回审核通过的图片。</p>
+     *
+     * @param viewerId 当前登录用户 ID，用于校验登录态
+     * @param request 关键词、筛选条件与分页参数
+     * @return 图片列表、命中总数与分页参数
+     */
+    ImagePageVo pageSearchImages(Long viewerId, ImageSearchRequest request);
+
+    /**
+     * 读取公共图片详情：已审核图片对所有登录用户可见，未审核或未通过仅上传者本人可见。
+     * 当前用户无下载权益时不返回原图地址，只返回限宽预览地址。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param id 目标图片 ID
+     * @return 按当前用户可见范围与下载权益组装的图片详情
+     */
+    ImageDetailVo getImageDetail(Long viewerId, Long id);
+
+    /**
+     * 分页查询与目标图片相关的已审核图片，按标签、分类、名称、说明的相关度倒序返回。
+     * 目标图片对当前用户不可见时按资源不存在处理。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param id 目标图片 ID
+     * @param page 页码，从 1 开始，累计最多返回 30 条
+     * @param pageSize 每页条数，取值范围为 1 到 10
+     * @return 相关图片分页结果
+     */
+    RelatedImagePageVo getRelatedImages(Long viewerId, Long id, int page, int pageSize);
+
+    /**
      * 分页查询当前用户自己上传的图片，包含待审核、已通过和未通过记录，按图片 ID 倒序。
      *
      * @param ownerId 当前登录用户 ID，同时作为上传者筛选条件
@@ -153,4 +191,11 @@ public interface ImageService {
      * @param request 目标图片 ID、审核结论和审核信息
      */
     void auditByAdmin(Long auditorId, AdminImageAuditRequest request);
+
+    /**
+     * 消费 Redis 中暂存的图片浏览量增量并批量累加到 image 表。
+     * 通过分布式锁保证多实例部署时同一轮仅一个实例执行；
+     * 在数量与时间双重预算内渐进式处理，剩余增量留待下一轮，最终全部消化。
+     */
+    void flushViewCountDeltas();
 }

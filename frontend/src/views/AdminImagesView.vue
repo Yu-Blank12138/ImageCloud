@@ -9,8 +9,11 @@ import {
   type AdminImage, type ImageFilters, type ImagePage, type UploadedImage,
 } from '../images/admin'
 import { imageDraft, imagePayload } from '../images/form'
+import { IMAGE_CATEGORIES, MAX_IMAGE_CATEGORIES } from '../images/categories'
 import { useAutoDismiss } from '../utils/autoDismiss'
 import AdminImagePreview from '../components/AdminImagePreview.vue'
+import CategoryPicker from '../components/CategoryPicker.vue'
+import TagInput from '../components/TagInput.vue'
 import AdminImportDialog from '../components/AdminImportDialog.vue'
 import PageHeader from '../components/PageHeader.vue'
 import PageSizeSelect from '../components/PageSizeSelect.vue'
@@ -336,7 +339,7 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); drawer.value?.clos
         <fieldset :disabled="Boolean(busy)">
           <div class="control-row">
             <label class="field grow"><span>名称</span><input v-model="filters.name" maxlength="64" placeholder="名称片段" /></label>
-            <label class="field"><span>分类</span><input v-model="filters.category" maxlength="16" placeholder="分类片段" /></label>
+            <label class="field"><span>分类</span><input v-model="filters.category" maxlength="16" placeholder="完整分类" /></label>
             <label class="field"><span>查看限制</span><select v-model="filters.vipOnly"><option value="">全部</option><option value="0">无限制</option><option value="1">仅 VIP</option></select></label>
             <div class="control-actions">
               <button type="submit" class="primary compact" :disabled="Boolean(busy)">搜索</button>
@@ -391,7 +394,7 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); drawer.value?.clos
             <div class="shot-head">
               <h2 :title="item.name">{{ item.name }}</h2>
             </div>
-            <p class="shot-meta">{{ item.width }} × {{ item.height }} · {{ item.format }}<template v-if="item.category"> · {{ item.category }}</template></p>
+            <p class="shot-meta">{{ item.width }} × {{ item.height }} · {{ item.format }}<template v-if="item.categories.length"> · {{ item.categories.join(' · ') }}</template></p>
             <div class="shot-actions">
               <span class="shot-flag">{{ item.vipOnly ? '仅 VIP' : '公开' }}</span>
               <div class="shot-buttons">
@@ -417,9 +420,12 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); drawer.value?.clos
     <dialog ref="drawer" class="image-dialog" aria-labelledby="image-title" @cancel.prevent="closeDrawer">
       <section class="dialog-body">
         <header class="dialog-head">
-          <div>
+          <div class="head-copy">
+            <p class="dialog-eyebrow">
+              Admin · Image {{ mode === 'new' ? 'New' : mode === 'edit' ? 'Edit' : 'Detail' }}
+            </p>
             <h2 id="image-title" ref="heading" tabindex="-1">{{ mode === 'new' ? '新增图片' : mode === 'edit' ? '编辑图片' : '图片详情' }}</h2>
-            <p v-if="targetId" class="idline">图片 ID {{ targetId }}</p>
+            <p v-if="targetId" class="idline">ID {{ targetId }}</p>
           </div>
           <div class="head-tools">
             <a v-if="baseline" class="icon-action" :href="baseline.originalUrl" target="_blank" rel="noreferrer"
@@ -431,104 +437,128 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); drawer.value?.clos
                 <path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
               </svg>
             </a>
+            <button type="button" class="icon-action is-close" aria-label="关闭" :disabled="Boolean(busy)"
+              @click="closeDrawer">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
           </div>
         </header>
 
-        <div v-if="hasPreview" class="preview-frame">
-          <AdminImagePreview :key="previewGeneration" :src="previewSrc" :alt="draft.name || '上传预览'" @retry="retryPreview" />
-          <div v-if="baseline && !uploaded && mode === 'edit' && !saved" class="preview-tools">
-            <button type="button" :disabled="Boolean(busy)" @click="selectFile">更换图片</button>
+        <div class="dialog-scroll">
+          <div v-if="hasPreview" class="preview-frame">
+            <AdminImagePreview :key="previewGeneration" :src="previewSrc" :alt="draft.name || '上传预览'" @retry="retryPreview" />
+            <div v-if="baseline && !uploaded && mode === 'edit' && !saved" class="preview-tools">
+              <button type="button" :disabled="Boolean(busy)" @click="selectFile">更换图片</button>
+            </div>
           </div>
+
+          <form id="image-form" class="edit-form" @submit.prevent="submit">
+            <input
+              ref="fileInput" class="file-input" type="file"
+              accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff"
+              :disabled="fileSelectionDisabled" @change="uploadFile"
+            />
+            <fieldset :disabled="Boolean(busy) || mode === 'details' || saved">
+              <div
+                v-if="!hasPreview"
+                class="dropzone"
+                :class="{ 'is-dragging': dragging, 'is-disabled': fileSelectionDisabled }"
+                @dragenter.prevent="dragging = true"
+                @dragover.prevent="dragging = true"
+                @dragleave.prevent="leaveDropzone"
+                @drop.prevent="dropFile"
+              >
+                <span class="dropzone-mark" aria-hidden="true">
+                  <svg width="64" height="52" viewBox="0 0 64 52" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="2" width="60" height="48" rx="6" />
+                    <circle cx="20" cy="17" r="5" />
+                    <path d="m5 43 17-16 11 10 8-7 18 15" />
+                  </svg>
+                  <span class="dropzone-plus">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
+                      stroke-linecap="round" aria-hidden="true">
+                      <path d="M6 1v10M1 6h10" />
+                    </svg>
+                  </span>
+                </span>
+                <p class="dropzone-title">
+                  {{ baseline ? '替换图片' : '上传图片' }}
+                  <span class="format-chip">JPG</span> 或 <span class="format-chip">PNG / WebP / GIF</span>
+                </p>
+                <p class="dropzone-sub">
+                  拖拽图片到此处，或
+                  <button type="button" class="browse" :disabled="fileSelectionDisabled" @click="selectFile">浏览文件</button>
+                </p>
+                <p class="dropzone-limit">单张最大 20 MB</p>
+                <ul class="dropzone-tips">
+                  <li>建议使用清晰的高质量图片</li>
+                  <li>仅上传拥有版权的图片</li>
+                  <li>请遵守平台内容规范</li>
+                </ul>
+              </div>
+              <p v-if="!hasPreview" class="hint">先上传图片，再填写下方信息并保存。</p>
+              <p v-if="busy === 'upload'" class="hint" role="status">正在上传图片…</p>
+              <p v-if="uploadError" class="alert is-error" role="alert">{{ uploadError }}</p>
+              <p v-if="mustUpload" class="hint is-warn">请重新选择图片上传后再保存，已填写的信息会保留。</p>
+
+              <section class="form-section">
+                <h3>展示信息</h3>
+                <div class="field-grid">
+                  <label class="field"><span>名称</span><input v-model="draft.name" maxlength="64" required /></label>
+                  <div class="field"><span>分类</span><CategoryPicker v-model="draft.categories" :options="IMAGE_CATEGORIES"
+                      :max="MAX_IMAGE_CATEGORIES" :disabled="Boolean(busy)" /></div>
+                  <label class="field span-2"><span>说明</span><textarea v-model="draft.description" maxlength="256" rows="3" /></label>
+                  <div class="field span-2"><span>标签</span><TagInput v-model="draft.tags" :disabled="Boolean(busy)" /></div>
+                </div>
+              </section>
+
+              <section class="form-section">
+                <h3>归档与访问</h3>
+                <div class="field-grid">
+                  <label class="field"><span>空间 ID</span><input v-model="draft.spaceId" inputmode="numeric" /></label>
+                  <div class="check-field">
+                    <span>访问限制</span>
+                    <label class="check"><input v-model="draft.vipOnly" type="checkbox" />仅有效 VIP 可查看</label>
+                  </div>
+                </div>
+                <p class="hint">{{ baseline?.spaceId != null ? '已有空间归属可保留或修改为其他空间 ID。' : '留空表示不属于任何空间。' }}</p>
+              </section>
+            </fieldset>
+
+            <p v-if="formError" class="alert is-error" role="alert">{{ formError }}</p>
+            <p v-if="saved" class="alert is-success" role="status">图片已保存。详情尚未回读成功，请重新加载后继续编辑。</p>
+          </form>
+
+          <section v-if="baseline" class="form-section metadata-section">
+            <h3>记录信息</h3>
+            <dl class="metadata">
+              <div><dt>原文件名</dt><dd>{{ baseline.originalFilename }}</dd></div>
+              <div><dt>图片属性</dt><dd>{{ baseline.width }} × {{ baseline.height }} · {{ baseline.format }} · {{ baseline.fileSize }} 字节</dd></div>
+              <div><dt>上传用户</dt><dd>{{ baseline.uploaderId }}</dd></div>
+              <div><dt>审核状态</dt><dd>{{ ['未审核', '通过', '不通过'][baseline.auditStatus] ?? '未知状态' }}</dd></div>
+              <div class="span-2"><dt>审核信息</dt><dd>{{ baseline.auditMessage || '—' }}</dd></div>
+              <div><dt>审核人</dt><dd>{{ baseline.auditorId ?? '—' }}</dd></div>
+              <div><dt>浏览量</dt><dd>{{ baseline.viewCount }}</dd></div>
+              <div><dt>审核时间</dt><dd><UserTime :value="baseline.auditTime" /></dd></div>
+              <div><dt>创建时间</dt><dd><UserTime :value="baseline.createdAt" /></dd></div>
+              <div><dt>编辑时间</dt><dd><UserTime :value="baseline.editTime" /></dd></div>
+              <div><dt>更新时间</dt><dd><UserTime :value="baseline.updateTime" /></dd></div>
+            </dl>
+          </section>
         </div>
 
-        <form class="edit-form" @submit.prevent="submit">
-          <input
-            ref="fileInput" class="file-input" type="file"
-            accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff"
-            :disabled="fileSelectionDisabled" @change="uploadFile"
-          />
-          <fieldset :disabled="Boolean(busy) || mode === 'details' || saved">
-            <div
-              v-if="!hasPreview"
-              class="dropzone"
-              :class="{ 'is-dragging': dragging, 'is-disabled': fileSelectionDisabled }"
-              @dragenter.prevent="dragging = true"
-              @dragover.prevent="dragging = true"
-              @dragleave.prevent="leaveDropzone"
-              @drop.prevent="dropFile"
-            >
-              <span class="dropzone-mark" aria-hidden="true">
-                <svg width="64" height="52" viewBox="0 0 64 52" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2" y="2" width="60" height="48" rx="6" />
-                  <circle cx="20" cy="17" r="5" />
-                  <path d="m5 43 17-16 11 10 8-7 18 15" />
-                </svg>
-                <span class="dropzone-plus">
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2"
-                    stroke-linecap="round" aria-hidden="true">
-                    <path d="M6 1v10M1 6h10" />
-                  </svg>
-                </span>
-              </span>
-              <p class="dropzone-title">
-                {{ baseline ? '替换图片' : '上传图片' }}
-                <span class="format-chip">JPG</span> 或 <span class="format-chip">PNG / WebP / GIF</span>
-              </p>
-              <p class="dropzone-sub">
-                拖拽图片到此处，或
-                <button type="button" class="browse" :disabled="fileSelectionDisabled" @click="selectFile">浏览文件</button>
-              </p>
-              <p class="dropzone-limit">单张最大 20 MB</p>
-              <ul class="dropzone-tips">
-                <li>建议使用清晰的高质量图片</li>
-                <li>仅上传拥有版权的图片</li>
-                <li>请遵守平台内容规范</li>
-              </ul>
-            </div>
-            <p v-if="!hasPreview" class="hint">先上传图片，再填写下方信息并保存。</p>
-            <p v-if="busy === 'upload'" class="hint" role="status">正在上传图片…</p>
-            <p v-if="uploadError" class="alert is-error" role="alert">{{ uploadError }}</p>
-            <p v-if="mustUpload" class="hint is-warn">请重新选择图片上传后再保存，已填写的信息会保留。</p>
-
-            <div class="field-grid">
-              <label class="field"><span>名称</span><input v-model="draft.name" maxlength="64" required /></label>
-              <label class="field"><span>分类</span><input v-model="draft.category" maxlength="16" /></label>
-              <label class="field span-2"><span>说明</span><textarea v-model="draft.description" maxlength="256" rows="3" /></label>
-              <label class="field span-2"><span>标签</span><textarea v-model="draft.tags" rows="3" placeholder="一行一个标签，每项最多 20 个字符" /></label>
-              <label class="field"><span>空间 ID</span><input v-model="draft.spaceId" inputmode="numeric" /></label>
-              <div class="check-field">
-                <span>访问限制</span>
-                <label class="check"><input v-model="draft.vipOnly" type="checkbox" />仅有效 VIP 可查看</label>
-              </div>
-            </div>
-            <p class="hint">{{ baseline?.spaceId != null ? '已有空间归属可保留或修改为其他空间 ID。' : '留空表示不属于任何空间。' }}</p>
-          </fieldset>
-
-          <p v-if="formError" class="alert is-error" role="alert">{{ formError }}</p>
-          <p v-if="saved" class="alert is-success" role="status">图片已保存。详情尚未回读成功，请重新加载后继续编辑。</p>
-
+        <footer class="dialog-foot">
           <div class="dialog-actions">
             <button type="button" class="ghost" :disabled="Boolean(busy)" @click="closeDrawer">关闭</button>
             <button v-if="saved && targetId" type="button" class="ghost" :disabled="Boolean(busy)" @click="refreshDetails">重新加载详情</button>
-            <button v-else-if="mode !== 'details'" class="primary compact" type="submit" :disabled="Boolean(busy) || mustUpload || (!baseline && !uploaded)">{{ busy === 'save' ? '正在保存…' : '保存图片' }}</button>
+            <button v-else-if="mode !== 'details'" type="submit" form="image-form" class="primary compact"
+              :disabled="Boolean(busy) || mustUpload || (!baseline && !uploaded)">{{ busy === 'save' ? '正在保存…' : '保存图片' }}</button>
             <button v-else type="button" class="primary compact" @click="mode = 'edit'">编辑信息</button>
           </div>
-        </form>
-
-        <dl v-if="baseline" class="metadata">
-          <div><dt>原文件名</dt><dd>{{ baseline.originalFilename }}</dd></div>
-          <div><dt>图片属性</dt><dd>{{ baseline.width }} × {{ baseline.height }} · {{ baseline.format }} · {{ baseline.fileSize }} 字节</dd></div>
-          <div><dt>上传用户</dt><dd>{{ baseline.uploaderId }}</dd></div>
-          <div><dt>审核状态</dt><dd>{{ ['未审核', '通过', '不通过'][baseline.auditStatus] ?? '未知状态' }}</dd></div>
-          <div class="span-2"><dt>审核信息</dt><dd>{{ baseline.auditMessage || '—' }}</dd></div>
-          <div><dt>审核人</dt><dd>{{ baseline.auditorId ?? '—' }}</dd></div>
-          <div><dt>浏览量</dt><dd>{{ baseline.viewCount }}</dd></div>
-          <div><dt>审核时间</dt><dd><UserTime :value="baseline.auditTime" /></dd></div>
-          <div><dt>创建时间</dt><dd><UserTime :value="baseline.createdAt" /></dd></div>
-          <div><dt>编辑时间</dt><dd><UserTime :value="baseline.editTime" /></dd></div>
-          <div><dt>更新时间</dt><dd><UserTime :value="baseline.updateTime" /></dd></div>
-        </dl>
+        </footer>
       </section>
     </dialog>
 
@@ -808,6 +838,8 @@ button:disabled {
 
 .shot {
   display: grid;
+  /* 固定为单列最小宽度 0，防止超长标题把内部轨道撑开导致卡片溢出到相邻列。 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 11px;
   min-width: 0;
   animation: rise .55s cubic-bezier(.22, .7, .3, 1) both;
@@ -815,15 +847,29 @@ button:disabled {
 
 .shot-media {
   position: relative;
+  aspect-ratio: 4 / 3;
   overflow: hidden;
   border-radius: 12px;
   background: #e8ebf0;
 }
 
 .shot-media :deep(.image-preview) {
+  position: relative;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
   background: #e8ebf0;
   transition: transform .6s cubic-bezier(.22, .7, .3, 1);
+}
+
+/* 缩略图固定在 4:3 容器内裁切，避免按原始比例撑破卡片。 */
+.shot-media :deep(.image-preview) img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .shot:hover .shot-media :deep(.image-preview) {
@@ -859,7 +905,9 @@ button:disabled {
 
 .shot-info {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
+  min-width: 0;
 }
 
 .shot-head {
@@ -867,6 +915,7 @@ button:disabled {
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .shot-head h2 {
@@ -1011,20 +1060,22 @@ button:disabled {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(calc(100% - 32px), 700px);
+  width: min(calc(100% - 32px), 780px);
   max-width: 100%;
-  max-height: min(90svh, 980px);
-  overflow: auto;
+  height: min(900px, 90svh);
+  max-height: 90svh;
+  overflow: hidden;
   overscroll-behavior: contain;
   padding: 0;
-  border: 1px solid #e3e6ec;
-  border-radius: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 40px 90px #11131840;
+  box-shadow: 0 70px 130px -50px #1113188c;
 }
 
 .image-dialog[open] {
+  display: flex;
   animation: dialog-in .3s cubic-bezier(.22, .7, .3, 1) both;
 }
 
@@ -1103,10 +1154,15 @@ button:disabled {
   opacity: .55;
 }
 
+/* 弹窗采用固定头尾 + 独立滚动的档案卡结构。 */
 .dialog-body {
-  display: grid;
-  gap: 22px;
-  padding: clamp(22px, 3.4vw, 34px);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  max-height: inherit;
+  padding: 0;
 }
 
 .dialog-head {
@@ -1114,19 +1170,35 @@ button:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  padding: clamp(18px, 2.6vw, 26px) clamp(22px, 3.4vw, 32px) 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.head-copy { min-width: 0; }
+
+.dialog-eyebrow {
+  margin: 0 0 6px;
+  color: var(--faint);
+  font-size: .64rem;
+  letter-spacing: .22em;
+  text-transform: uppercase;
 }
 
 .dialog-head h2 {
-  font-size: clamp(1.35rem, 2.4vw, 1.6rem);
-  font-weight: 650;
-  letter-spacing: -.03em;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.4rem, 2.4vw, 1.8rem);
+  font-weight: 600;
+  letter-spacing: .01em;
 }
 
 .idline {
-  margin: 7px 0 0;
+  margin: 6px 0 0;
   color: var(--faint);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem;
+  font-size: .7rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .04em;
 }
 
 .head-tools {
@@ -1139,18 +1211,38 @@ button:disabled {
 .icon-action {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: 1px solid var(--line);
-  border-radius: 50%;
+  border-radius: var(--control-radius);
+  background: transparent;
   color: var(--muted);
+  cursor: pointer;
   text-decoration: none;
-  transition: background .16s ease, color .16s ease;
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
 }
 
-.icon-action:hover {
-  background: var(--surface-sunken);
+.icon-action:hover:not(:disabled) {
+  border-color: var(--ink);
   color: var(--ink);
+}
+
+.icon-action:disabled { opacity: .5; cursor: default; }
+
+.dialog-scroll {
+  display: grid;
+  flex: 1;
+  gap: 22px;
+  min-height: 0;
+  padding: clamp(18px, 2.6vw, 26px) clamp(22px, 3.4vw, 32px);
+  overflow: auto;
+}
+
+.dialog-foot {
+  padding: 14px clamp(22px, 3.4vw, 32px);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
 
 /* 预览直接以图片本身为框：去掉组件内 4:3 的占位盒，避免图片四周出现留白。 */
@@ -1159,6 +1251,9 @@ button:disabled {
   width: fit-content;
   max-width: 100%;
   margin: 0 auto;
+  padding: clamp(8px, 1.4vw, 14px);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
 }
 
 .preview-frame :deep(.image-preview) {
@@ -1170,8 +1265,8 @@ button:disabled {
   width: auto;
   height: auto;
   max-width: 100%;
-  max-height: 56vh;
-  border-radius: 12px;
+  max-height: 46vh;
+  border-radius: 2px;
   background: #ffffff;
 }
 
@@ -1179,8 +1274,33 @@ button:disabled {
 .preview-frame :deep(.placeholder) {
   padding: 44px 32px;
   border: 1px dashed var(--line-strong);
-  border-radius: 12px;
+  border-radius: 2px;
   background: var(--surface-sunken);
+}
+
+/* 分组标题：小号字距 + 右侧延伸细线。 */
+.form-section {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.form-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--faint);
+  font-size: .66rem;
+  font-weight: 600;
+  letter-spacing: .2em;
+}
+
+.form-section h3::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 
 /* 编辑已有图片时，在图片右下角提供更换入口。 */
@@ -1397,8 +1517,6 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
 }
 
 .metadata {
@@ -1406,14 +1524,12 @@ button:disabled {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 28px;
   margin: 0;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
 }
 
 .metadata > div {
   min-width: 0;
-  padding: 11px 0;
-  border-bottom: 1px solid #eef0f4;
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--line);
 }
 
 /* 审核信息可能较长，单独占满一行便于阅读。 */
@@ -1460,6 +1576,17 @@ button:disabled {
 }
 
 @media (max-width: 760px) {
+  .image-dialog {
+    width: calc(100vw - 24px);
+    height: 92svh;
+    max-height: 92svh;
+  }
+
+  .dialog-head { padding: 16px 18px 12px; }
+  .dialog-scroll { gap: 18px; padding: 16px 18px; }
+  .dialog-foot { padding: 12px 18px; }
+  .preview-frame :deep(img) { max-height: 34vh; }
+
   .field:not(.grow) {
     flex: 1 1 calc(50% - 5px);
   }

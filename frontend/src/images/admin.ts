@@ -9,7 +9,7 @@ export interface AdminImage {
   uploaderId: ImageId
   name: string
   description: string | null
-  category: string | null
+  categories: string[]
   tags: string[]
   originalFilename: string
   originalUrl: string
@@ -42,7 +42,7 @@ export interface ImageFields {
   name?: string
   spaceId?: string
   description?: string
-  category?: string
+  categories?: string[]
   tags?: string[]
   vipOnly?: number
   imageUrl?: string

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.ImageImportCursorMapper">
+
+    <!--
+        查询某个搜索关键词上次批量导入后记录的候选偏移量；
+        没有记录时返回 null，由服务层按 0 处理。
+    -->
+    <select id="selectImportOffset" resultType="java.lang.Integer">
+        SELECT next_offset
+        FROM image_import_cursor
+        WHERE `query` = #{query}
+    </select>
+
+    <!--
+        写入或覆盖某个搜索关键词的候选偏移量；
+        显式刷新 updated_at，保证偏移量未变化时也能反映最近一次导入时间。
+    -->
+    <insert id="upsertImportOffset">
+        INSERT INTO image_import_cursor (`query`, next_offset)
+        VALUES (#{query}, #{nextOffset})
+        ON DUPLICATE KEY UPDATE next_offset = #{nextOffset}, updated_at = CURRENT_TIMESTAMP(3)
+    </insert>
+
+</mapper>

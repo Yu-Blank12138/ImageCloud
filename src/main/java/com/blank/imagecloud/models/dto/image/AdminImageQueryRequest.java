@@ -53,9 +53,9 @@ public class AdminImageQueryRequest extends PageRequest {
     @Schema(description = "可选名称片段，最多 64 个字符，按字面包含匹配", example = "海边")
     private String name;
 
-    /** 按大分类的字面片段进行包含匹配。 */
+    /** 按分类精确匹配，命中分类数组包含该值的图片。 */
     @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)
-    @Schema(description = "可选分类片段，最多 16 个字符，按字面包含匹配", example = "风景")
+    @Schema(description = "可选分类，最多 16 个字符，按分类数组精确包含匹配", example = "自然")
     private String category;
 
     /** 是否按当前管理员打散排序，仅审核队列使用，缺省保持按图片 ID 倒序。 */

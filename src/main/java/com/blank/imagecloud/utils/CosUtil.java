@@ -107,6 +107,19 @@ public class CosUtil {
     }
 
     /**
+     * 拼接指定对象的限宽预览地址，由数据万象按需缩放并转为 WebP，不生成新的对象。
+     * 原图宽度小于上限时不会放大，仅返回原尺寸的 WebP。
+     *
+     * @param objectKey 存储桶内的完整对象键，例如 images/uuid.jpg
+     * @param maxWidth 预览图最大宽度，单位像素，必须大于零
+     * @return 带图片处理参数的 HTTPS 地址
+     */
+    public String getPreviewUrl(String objectKey, int maxWidth) {
+        ThrowUtils.throwIf(maxWidth <= 0, ErrorCode.VALIDATION_FAILED, "预览宽度必须大于零");
+        return getObjectUrl(objectKey) + "?imageMogr2/thumbnail/" + maxWidth + "x/format/webp/quality/80";
+    }
+
+    /**
      * 校验存储桶配置存在，避免以空桶名调用 COS 客户端。
      */
     private void requireBucket() {

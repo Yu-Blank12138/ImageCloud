@@ -37,6 +37,20 @@
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
 
+        <!-- Spring Boot 的 Elasticsearch 启动器，用于自动配置 ES Java 客户端，支撑图片标签索引与相关图片推荐。
+             官方文档 https://docs.spring.io/spring-data/elasticsearch/reference/ -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-elasticsearch</artifactId>
+        </dependency>
+
+        <!-- Spring Boot 的 AMQP 启动器，用于连接 RabbitMQ，异步投递图片索引变更消息。
+             官方文档 https://docs.spring.io/spring-boot/3.5/reference/messaging/amqp.html -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+
         <!-- Spring Boot Web 启动器，使用 Spring MVC 提供 REST 接口并处理 HTTP 请求。
              官方文档 https://docs.spring.io/spring-boot/3.5/reference/web/servlet.html#web.servlet.spring-mvc -->
         <dependency>

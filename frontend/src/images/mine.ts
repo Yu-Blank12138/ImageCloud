@@ -5,7 +5,7 @@ export interface MyImage {
   id: string
   name: string
   description: string | null
-  category: string | null
+  categories: string[]
   tags: string[]
   originalUrl: string
   thumbnailUrl: string | null
@@ -26,7 +26,7 @@ export interface MyImageQuery { name?: string; category?: string; auditStatus?: 
 export interface MyImageUpdate {
   name?: string
   description?: string
-  category?: string
+  categories?: string[]
   tags?: string[]
   vipOnly?: number
 }

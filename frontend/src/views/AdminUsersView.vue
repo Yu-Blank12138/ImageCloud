@@ -45,7 +45,13 @@ const baseline = ref<{
   id: string | null
   fields: UserFields
   times: Pick<AdminUserDetails, 'createdAt' | 'editTime' | 'updateTime'>
+  avatarUrl: string | null
 } | null>(null)
+// 头像加载失败时回退到账号首字母，避免侧栏出现破图。
+const avatarFailed = ref(false)
+const roleLabels: Record<string, string> = { USER: '普通用户', VIP: '会员', ADMIN: '管理员' }
+const roleLabel = computed(() => roleLabels[draft.platformRole] ?? draft.platformRole)
+const statusLabel = computed(() => (draft.status === 'ACTIVE' ? '正常' : '停用'))
 const currentAccount = getActiveSession()?.user
 const currentAccountId = currentAccount ? actionableUserId(currentAccount.id) : null
 // 当前登录用户的完整详情，用于在列表中固定展示首行。
@@ -121,7 +127,8 @@ function applyDetails(details: AdminUserDetails, requestedId?: string) {
   }
   // 时间独立于可写字段保存，回读详情后更新展示，不加入 PATCH 载荷。
   const times = { createdAt: details.createdAt, editTime: details.editTime, updateTime: details.updateTime }
-  baseline.value = { id, fields, times }
+  baseline.value = { id, fields, times, avatarUrl: details.avatarUrl ?? null }
+  avatarFailed.value = false
   lookupId.value = id ?? ''
   Object.assign(draft, {
     ...fields,
@@ -528,94 +535,118 @@ onBeforeUnmount(() => {
     />
 
     <dialog ref="drawer" class="user-drawer" aria-labelledby="details-title" @cancel.prevent="closeDrawer">
-      <section class="panel details" aria-labelledby="details-title">
-        <button class="close-drawer" type="button" aria-label="关闭用户详情" :disabled="busy !== null" @click="closeDrawer">×</button>
+      <section class="details" aria-labelledby="details-title">
         <header class="details-header">
-          <span v-if="baseline" class="avatar" aria-hidden="true">
-            {{ baseline.fields.account.slice(0, 1).toUpperCase() }}
-          </span>
           <div>
+            <p class="eyebrow">User archive · {{ baseline ? 'Edit' : 'New' }}</p>
             <h2 id="details-title" ref="detailsTitle" tabindex="-1">
               {{ detailsRestriction ? '查看用户' : baseline ? '编辑用户' : '新增用户' }}
             </h2>
-            <p v-if="baseline?.id" class="hint">用户 ID {{ baseline.id }}</p>
+            <p v-if="baseline?.id" class="hint mono">ID {{ baseline.id }}</p>
             <p v-if="detailsRestriction" class="hint">{{ detailsRestriction }}</p>
           </div>
+          <button class="close-drawer" type="button" aria-label="关闭用户详情" :disabled="busy !== null"
+            @click="closeDrawer">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
         </header>
 
-        <form novalidate @submit.prevent="saveUser">
-          <fieldset :disabled="busy !== null || Boolean(detailsRestriction) || detailsNeedRefresh">
-            <div class="field">
-              <label for="managed-account">登录账号</label>
-              <input id="managed-account" v-model="draft.account" autocomplete="off" autocapitalize="none" spellcheck="false" required :disabled="Boolean(baseline)" />
-              <p v-if="!baseline" class="hint">3–16 位英文字母、数字或下划线，区分大小写。</p>
-              <p v-else class="hint">登录账号创建后不可修改。</p>
+        <div class="details-body" :class="{ 'is-solo': !baseline }">
+          <aside v-if="baseline" class="identity">
+            <div class="avatar">
+              <img v-if="baseline.avatarUrl && !avatarFailed" :src="baseline.avatarUrl" alt=""
+                @error="avatarFailed = true" />
+              <span v-else>{{ baseline.fields.account.slice(0, 1).toUpperCase() }}</span>
             </div>
-            <p v-if="!baseline" class="hint">新账号的初始密码为 12345678。</p>
-            <div class="field">
-              <label for="managed-nickname">昵称</label>
-              <input id="managed-nickname" v-model="draft.displayName" autocomplete="off" maxlength="12" />
-              <p class="hint">{{ baseline ? '最多 12 个字符，留空可清除昵称。' : '选填，最多 12 个字符。' }}</p>
+            <p class="identity-name">{{ draft.displayName || baseline.fields.account }}</p>
+            <p class="identity-account">@{{ baseline.fields.account }}</p>
+            <div class="badges">
+              <span class="badge">{{ roleLabel }}</span>
+              <span class="badge" :class="draft.status === 'ACTIVE' ? 'is-active' : 'is-disabled'">{{ statusLabel }}</span>
             </div>
-            <div class="select-row">
-              <div class="field">
-                <label for="managed-role">平台角色</label>
-                <select id="managed-role" v-model="draft.platformRole">
-                  <option value="USER">普通用户</option>
-                  <option value="VIP">VIP</option>
-                  <option value="ADMIN">管理员</option>
-                </select>
+            <dl class="identity-times">
+              <div>
+                <dt>创建</dt>
+                <dd><UserTime :value="baseline.times.createdAt" /></dd>
               </div>
-              <div class="field">
-                <label for="managed-status">账号状态</label>
-                <select id="managed-status" v-model="draft.status">
-                  <option value="ACTIVE">正常</option>
-                  <option value="DISABLED">停用</option>
-                </select>
+              <div>
+                <dt>自行修改</dt>
+                <dd><UserTime :value="baseline.times.editTime" empty-text="尚未自行修改" /></dd>
               </div>
+              <div>
+                <dt>更新</dt>
+                <dd><UserTime :value="baseline.times.updateTime" /></dd>
+              </div>
+            </dl>
+          </aside>
+
+          <form class="details-form" novalidate @submit.prevent="saveUser">
+            <fieldset :disabled="busy !== null || Boolean(detailsRestriction) || detailsNeedRefresh">
+              <section class="form-section">
+                <h3>账号信息</h3>
+                <div class="field">
+                  <label for="managed-account">登录账号</label>
+                  <input id="managed-account" v-model="draft.account" autocomplete="off" autocapitalize="none"
+                    spellcheck="false" required :disabled="Boolean(baseline)" />
+                  <p v-if="!baseline" class="hint">3–16 位英文字母、数字或下划线，区分大小写。</p>
+                  <p v-else class="hint">登录账号创建后不可修改。</p>
+                </div>
+                <p v-if="!baseline" class="hint">新账号的初始密码为 12345678。</p>
+                <div class="field">
+                  <label for="managed-nickname">昵称</label>
+                  <input id="managed-nickname" v-model="draft.displayName" autocomplete="off" maxlength="12" />
+                  <p class="hint">{{ baseline ? '最多 12 个字符，留空可清除昵称。' : '选填，最多 12 个字符。' }}</p>
+                </div>
+              </section>
+
+              <section class="form-section">
+                <h3>权限与状态</h3>
+                <div class="select-row">
+                  <div class="field">
+                    <label for="managed-role">平台角色</label>
+                    <select id="managed-role" v-model="draft.platformRole">
+                      <option value="USER">普通用户</option>
+                      <option value="VIP">VIP</option>
+                      <option value="ADMIN">管理员</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="managed-status">账号状态</label>
+                    <select id="managed-status" v-model="draft.status">
+                      <option value="ACTIVE">正常</option>
+                      <option value="DISABLED">停用</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="managed-expiry">VIP 到期日期</label>
+                  <input id="managed-expiry" v-model="draft.vipExpiresAt" type="date" aria-describedby="expiry-hint"
+                    autocomplete="off" :required="draft.platformRole === 'VIP'" @change="applyVipRoleWhenExpiryPicked"
+                    @blur="restoreUnchangedExpiry" />
+                  <p id="expiry-hint" class="hint">选择到期日期后身份自动改为 VIP；到期当天仍然有效，次日起视为到期。{{ baseline ? '留空保留原到期日期。' : 'VIP 必填，其他角色可留空。' }}</p>
+                </div>
+              </section>
+
+              <section v-if="baseline" class="form-section">
+                <h3>个人资料</h3>
+                <ProfileFieldsForm :draft="draft" prefix="managed" />
+              </section>
+            </fieldset>
+
+            <p v-if="saveError" class="error" role="alert">{{ saveError }}</p>
+            <p v-if="feedback" class="feedback" role="status">{{ feedback }}</p>
+            <p v-if="detailsNeedRefresh && !busy" class="hint">修改已保存，请重新加载详情后继续编辑。</p>
+            <div class="form-actions">
+              <button class="secondary" type="button" :disabled="busy !== null" @click="closeDrawer">{{ detailsRestriction ? '关闭' : '取消' }}</button>
+              <button v-if="detailsNeedRefresh" class="primary" type="button" :disabled="busy !== null" @click="refreshSavedDetails">重新加载详情</button>
+              <button v-else-if="!detailsRestriction" class="primary" type="submit" :disabled="busy !== null">
+                {{ busy === 'save' ? '正在保存…' : baseline ? '保存修改' : '创建用户' }}
+              </button>
             </div>
-            <div class="field">
-              <label for="managed-expiry">VIP 到期日期</label>
-              <input
-                id="managed-expiry"
-                v-model="draft.vipExpiresAt"
-                type="date"
-                aria-describedby="expiry-hint"
-                autocomplete="off"
-                :required="draft.platformRole === 'VIP'"
-                @change="applyVipRoleWhenExpiryPicked"
-                @blur="restoreUnchangedExpiry"
-              />
-              <p id="expiry-hint" class="hint">选择到期日期后身份自动改为 VIP；到期当天仍然有效，次日起视为到期。{{ baseline ? '留空保留原到期日期。' : 'VIP 必填，其他角色可留空。' }}</p>
-            </div>
-            <ProfileFieldsForm v-if="baseline" :draft="draft" prefix="managed" />
-          </fieldset>
-          <p v-if="baseline" class="hint">以下时间按记录原值显示</p>
-          <dl v-if="baseline" class="audit-times" aria-label="账号时间">
-            <div>
-              <dt>创建时间</dt>
-              <dd><UserTime :value="baseline.times.createdAt" /></dd>
-            </div>
-            <div>
-              <dt>自行修改时间</dt>
-              <dd><UserTime :value="baseline.times.editTime" empty-text="尚未自行修改" /></dd>
-            </div>
-            <div>
-              <dt>更新时间</dt>
-              <dd><UserTime :value="baseline.times.updateTime" /></dd>
-            </div>
-          </dl>
-          <p v-if="saveError" class="error" role="alert">{{ saveError }}</p>
-          <p v-if="feedback" class="feedback" role="status">{{ feedback }}</p>
-          <p v-if="detailsNeedRefresh && !busy" class="hint">修改已保存，请重新加载详情后继续编辑。</p>
-          <div class="form-actions">
-            <button class="secondary" type="button" :disabled="busy !== null" @click="closeDrawer">{{ detailsRestriction ? '关闭' : '取消' }}</button>
-            <button v-if="detailsNeedRefresh" class="primary" type="button" :disabled="busy !== null" @click="refreshSavedDetails">重新加载详情</button>
-            <button v-else-if="!detailsRestriction" class="primary" type="submit" :disabled="busy !== null">
-              {{ busy === 'save' ? '正在保存…' : baseline ? '保存修改' : '创建用户' }}
-            </button>
-          </div>
-        </form>
+          </form>
+        </div>
       </section>
     </dialog>
   </main>
@@ -662,13 +693,61 @@ onBeforeUnmount(() => {
 .lookup-toolbar button { min-width: 76px; background: white; font-size: 0.85rem; }
 .lookup-toolbar .error { margin-top: 10px; }
 .search-summary { margin-bottom: 14px; color: #5f6773; font-size: 0.8rem; overflow-wrap: anywhere; }
-/* 用户详情与编辑使用屏幕居中的独立卡片，替代原先贴右侧的抽屉。 */
-.user-drawer { position: fixed; inset: 0; margin: auto; width: min(calc(100% - 32px), 560px); height: auto; max-height: min(88svh, 920px); max-width: 100%; overflow: auto; overscroll-behavior: contain; padding: 0; border: 0; border-radius: 18px; background: #fff; color: #111318; box-shadow: 0 30px 80px #11131833; }
-.user-drawer::backdrop { background: #11131866; backdrop-filter: blur(2px); }
-.user-drawer .details { position: relative; padding: 36px 32px; }
-.user-drawer .details-header { padding-bottom: 24px; border-bottom: 1px solid #e3e6ec; margin-right: 30px; }
-.close-drawer { position: absolute; top: 26px; right: 20px; border: 0; font-size: 28px; background: transparent; color: #5f6773; }
-.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 22px; border-top: 1px solid #e3e6ec; }
+/* 用户详情与编辑使用居中的档案卡：左侧身份栏，右侧分组表单。 */
+.user-drawer {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(calc(100% - 32px), 880px);
+  height: auto;
+  max-height: min(90svh, 900px);
+  max-width: 100%;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 70px 130px -50px rgb(17 19 24 / 55%);
+}
+.user-drawer::backdrop { background: rgb(17 19 24 / 46%); backdrop-filter: blur(3px); }
+
+.details { display: flex; flex-direction: column; max-height: inherit; }
+.details-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: clamp(18px, 2.6vw, 28px) clamp(20px, 3vw, 32px) 16px;
+  border-bottom: 1px solid var(--line);
+}
+.eyebrow { margin: 0 0 6px; color: var(--faint); font-size: 0.64rem; letter-spacing: 0.22em; text-transform: uppercase; }
+.details-header h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.4rem, 2.4vw, 1.8rem);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.details-header .hint { margin-top: 6px; letter-spacing: 0.06em; }
+.mono { font-variant-numeric: tabular-nums; }
+.close-drawer {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  min-height: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+.close-drawer:hover:not(:disabled) { color: var(--ink); border-color: var(--ink); }
+.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; padding-top: 18px; border-top: 1px solid var(--line); }
 
 h1,
 h2,
@@ -681,30 +760,6 @@ h2 {
 }
 
 #details-title:focus { outline: none; }
-
-.audit-times {
-  display: grid;
-  gap: 16px;
-  margin: 12px 0 0;
-  padding-top: 24px;
-  border-top: 1px solid #e3e6ec;
-}
-
-.audit-times > div {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-  gap: 12px;
-}
-
-.audit-times dt {
-  color: #5f6773;
-  font-size: 0.8rem;
-}
-
-.audit-times dd {
-  margin: 0;
-}
 
 form,
 fieldset,
@@ -736,20 +791,21 @@ fieldset {
 }
 
 label {
-  font-size: 0.875rem;
+  font-size: 0.78rem;
   font-weight: 600;
+  color: var(--ink-soft);
 }
 
 input,
 select,
 button {
   min-width: 0;
-  min-height: 44px;
+  min-height: 42px;
   padding: 8px 12px;
-  border: 1px solid #c9ced8;
+  border: 1px solid var(--line);
   border-radius: var(--control-radius);
   color: inherit;
-  background: #ffffff;
+  background: var(--surface);
   font: inherit;
 }
 
@@ -763,7 +819,7 @@ select {
 }
 
 :is(input, select, button, a):focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -802,30 +858,35 @@ button:disabled {
 .avatar {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 84px;
+  height: 84px;
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: 50%;
-  color: #2563eb;
-  background: #e8f0ff;
-  font-weight: 700;
+  background: var(--surface-muted);
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 600;
 }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
 
 .hint,
 .error,
 .feedback {
-  font-size: 0.875rem;
-  line-height: 1.5;
+  font-size: 0.74rem;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .hint {
-  color: #3a404b;
+  color: var(--muted);
 }
 
 .error,
 .feedback {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 9px 12px;
+  border-radius: var(--control-radius);
 }
 
 .error {
@@ -838,11 +899,89 @@ button:disabled {
   background: #ecfdf3;
 }
 
+/* 详情卡正文：身份栏 + 分组表单，正文独立滚动，头尾固定。 */
+.details-body {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 36px);
+  flex: 1;
+  min-height: 0;
+  padding: clamp(20px, 3vw, 32px);
+  overflow: auto;
+}
+.details-body.is-solo { grid-template-columns: minmax(0, 1fr); }
+
+.identity {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding-right: clamp(16px, 2.4vw, 26px);
+  border-right: 1px solid var(--line);
+}
+.identity-name {
+  margin: 4px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.identity-account { margin: 0; color: var(--faint); font-size: 0.74rem; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.badge {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+}
+.badge.is-active { color: #067647; border-color: #abefc6; background: #ecfdf3; }
+.badge.is-disabled { color: #b42318; border-color: #fecdca; background: #fef3f2; }
+
+.identity-times { display: grid; margin: 8px 0 0; }
+.identity-times > div { display: grid; gap: 2px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.identity-times dt { color: var(--faint); font-size: 0.64rem; letter-spacing: 0.14em; }
+.identity-times dd { margin: 0; color: var(--ink-soft); font-size: 0.74rem; }
+
+.details-form { display: flex; flex-direction: column; gap: 16px; min-width: 0; margin: 0; }
+.details-form fieldset { display: grid; gap: clamp(18px, 2.4vw, 24px); }
+.form-section { display: grid; gap: 14px; }
+.form-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+}
+.form-section h3::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+.primary,
+.secondary { padding: 0 18px; }
+
+@media (max-width: 760px) {
+  .user-drawer { width: calc(100% - 24px); }
+  .details-body { grid-template-columns: minmax(0, 1fr); }
+  .identity {
+    grid-template-columns: 56px minmax(0, 1fr);
+    align-items: center;
+    padding: 0 0 16px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .identity .avatar { width: 56px; height: 56px; font-size: 1.4rem; }
+  .identity-name { margin: 0; }
+  .identity-times { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .identity-times > div { padding: 0; border-bottom: 0; }
+}
+
 @media (max-width: 680px) {
   .admin-users { padding: 24px 18px; }
   .lookup-toolbar form { width: 100%; }
   .lookup-toolbar input, .lookup-toolbar .lookup input { flex: 1; width: 140px; }
   .lookup-toolbar form { gap: 8px; }
-  .user-drawer .details { padding: 32px 24px; }
 }
 </style>

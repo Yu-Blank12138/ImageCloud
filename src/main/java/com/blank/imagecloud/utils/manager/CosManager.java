@@ -72,8 +72,8 @@ public class CosManager {
         ThrowUtils.throwIf(!IMAGE_EXTENSIONS.contains(extension), ErrorCode.UNSUPPORTED_MEDIA_TYPE,
                 "仅支持 jpg、jpeg、png、webp、gif、bmp、tif、tiff 图片后缀");
 
-        ThrowUtils.throwIf(file.getOriginalFilename().length() > 255,
-                ErrorCode.VALIDATION_FAILED, "原始文件名不能超过 255 个字符");
+        ThrowUtils.throwIf(file.getOriginalFilename().length() > 64,
+                ErrorCode.VALIDATION_FAILED, "原始文件名不能超过 64 个字符");
         String filename = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
                 + "_" + UUID.randomUUID();
         String prefix = uploadPrefix.endsWith("/") ? uploadPrefix : uploadPrefix + "/";

@@ -1,7 +1,7 @@
 package com.blank.imagecloud.utils;
 
 import com.blank.imagecloud.common.ThrowUtils;
-import com.blank.imagecloud.config.JwtProperties;
+import com.blank.imagecloud.config.properties.JwtProperties;
 import com.blank.imagecloud.exception.ErrorCode;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;

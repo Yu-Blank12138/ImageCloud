@@ -2,19 +2,23 @@ package com.blank.imagecloud.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.blank.imagecloud.common.ThrowUtils;
 import com.blank.imagecloud.constant.ImageConstant;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
 import com.blank.imagecloud.models.entity.UserAccount;
+import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploaderVo;
 import com.blank.imagecloud.models.vo.image.ImageVo;
 import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.vo.image.MyImageVo;
+import com.blank.imagecloud.models.vo.image.RelatedImagePageVo;
 import com.blank.imagecloud.service.UserService;
 import com.blank.imagecloud.exception.ErrorCode;
 import com.blank.imagecloud.mapper.ImageMapper;
@@ -23,7 +27,9 @@ import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
-import com.blank.imagecloud.models.dto.image.ImageImportItem;
+import com.blank.imagecloud.models.dto.other.ImageImportItem;
+import com.blank.imagecloud.models.dto.other.ImageSearchHits;
+import com.blank.imagecloud.models.dto.other.ViewCountDelta;
 import com.blank.imagecloud.models.dto.image.ImageUploadMetaRequest;
 import com.blank.imagecloud.models.dto.image.UploaderThumbnailRow;
 import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
@@ -31,6 +37,7 @@ import com.blank.imagecloud.models.entity.Image;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploadVo;
+import com.blank.imagecloud.service.ImageSearchService;
 import com.blank.imagecloud.service.ImageService;
 import com.blank.imagecloud.utils.CosUtil;
 import com.blank.imagecloud.utils.ImageNameUtil;
@@ -39,20 +46,28 @@ import com.blank.imagecloud.utils.manager.CosManager;
 import com.blank.imagecloud.utils.ImageUploadSignature;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
@@ -62,11 +77,44 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ImageServiceImpl implements ImageService {
+
+    /** 浏览量增量 ZSET 分片数量，按图片 ID 取模分散单键写热点，调整会导致旧分片增量无人消费。 */
+    private static final int VIEW_DELTA_SLOT_COUNT = 8;
+
+    /** 浏览量增量 ZSET 键前缀，member 为图片 ID，score 为未刷入数据库的累计增量。 */
+    private static final String VIEW_DELTA_KEY_PREFIX = "imagecloud:image:view-pending:";
+
+    /** 浏览量刷库分布式锁键，同一轮仅一个实例执行。 */
+    private static final String VIEW_FLUSH_LOCK_KEY = "imagecloud:image:view-flush-lock";
+
+    /** 原子扣减已刷增量的 Lua 脚本，防止读取到删除间隙内新到达的增量被误删。 */
+    private static final RedisScript<Long> CONSUME_DELTAS_SCRIPT = loadScript("scripts/consume-view-deltas.lua");
+
+    /** 比对令牌释放刷库锁的 Lua 脚本，避免误删其他实例持有的锁。 */
+    private static final RedisScript<Long> RELEASE_LOCK_SCRIPT = loadScript("scripts/release-flush-lock.lua");
+
+    /** 单轮刷库允许处理的最大图片数量，防止极端积压时长时间占用数据库连接。 */
+    private static final long MAX_IMAGES_PER_ROUND = 5000L;
+
+    /** 单轮刷库时间预算，超时后剩余增量留待下一轮。 */
+    private static final Duration TIME_BUDGET = Duration.ofSeconds(45);
+
+    /** 刷库分布式锁 TTL，兜底实例崩溃后锁自动释放，必须严格大于时间预算。 */
+    private static final Duration LOCK_TTL = Duration.ofSeconds(90);
+
+    /** 单条批量 UPDATE 语句允许携带的最大图片数量，远低于 MySQL 单包上限。 */
+    private static final int BATCH_SIZE = 500;
+
+    /** 各分片剩余待刷图片总数超过该阈值时输出告警日志。 */
+    private static final long BACKLOG_WARN_THRESHOLD = 10_000L;
+
     private final ImageMapper imageMapper;
     private final CosManager cosManager;
     private final CosUtil cosUtil;
     private final ImageUploadSignature imageUploadSignature;
     private final UserService userService;
+    private final ImageSearchService imageSearchService;
+    private final StringRedisTemplate redisTemplate;
     /** 按管理员暂存的审核队列打散种子，仅用于翻页时保持顺序稳定。 */
     private final Map<Long, Long> shuffleSeeds = new ConcurrentHashMap<>();
 
@@ -143,22 +191,16 @@ public class ImageServiceImpl implements ImageService {
                 ErrorCode.VALIDATION_FAILED, "导入图片属性不合法");
 
         Image image = new Image();
-        image.setSpaceId(null);
-        image.setUploaderId(operatorId);
+        // 只复制导入载体中存在的字段，tags 需要归一化后单独写入，避免把原始标签直接落库。
+        BeanUtil.copyProperties(item, image, CopyOptions.create().setIgnoreProperties("tags"));
         image.setName(name);
         image.setDescription(TextUtils.truncateByCodePoints(TextUtils.stripToNull(item.getDescription()),
                 ImageConstant.DESCRIPTION_MAX_LENGTH));
-        image.setCategory(TextUtils.truncateByCodePoints(TextUtils.stripToNull(item.getCategory()),
-                ImageConstant.CATEGORY_MAX_LENGTH));
+        image.setCategories(normalizeCategories(item.getCategories()));
         image.setTags(normalizeTags(item.getTags()));
-        image.setOriginalFilename(item.getOriginalFilename());
-        image.setSourceUrl(sourceUrl);
-        image.setOriginalObjectKey(item.getOriginalObjectKey());
-        image.setThumbnailObjectKey(item.getThumbnailObjectKey());
-        image.setFormat(item.getFormat());
-        image.setFileSize(item.getFileSize());
-        image.setWidth(item.getWidth());
-        image.setHeight(item.getHeight());
+        // 服务端独占字段：空间、上传者、可见性、浏览量和审核信息全部由服务端决定。
+        image.setSpaceId(null);
+        image.setUploaderId(operatorId);
         image.setVipOnly(ImageConstant.VIP_ONLY_DISABLED);
         image.setViewCount(0);
         Image audit = buildAuditSnapshot(operatorId, true);
@@ -170,6 +212,8 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
         log.info("Admin imported image: operatorId={}, imageId={}, sourceUrl={}",
                 operatorId, image.getId(), sourceUrl);
+        // 导入图片审核直接通过，写库成功后投递索引同步，失败不影响导入结果。
+        imageSearchService.publishIndexSync(image.getId());
         return image.getId();
     }
 
@@ -192,6 +236,8 @@ public class ImageServiceImpl implements ImageService {
         ImageNameUtil.validate(image.getName());
         BeanUtil.copyProperties(uploaded, image);
         image.setTags(normalizeTags(request.getTags()));
+        // 手动上传未选择分类时统一写入「其它」，保证分类数组始终非空。
+        image.setCategories(normalizeCategories(request.getCategories()));
         image.setUploaderId(operatorId);
         image.setVipOnly(request.getVipOnly() == null ? ImageConstant.VIP_ONLY_DISABLED : request.getVipOnly());
         image.setViewCount(0);
@@ -203,6 +249,10 @@ public class ImageServiceImpl implements ImageService {
         // 上传与审核字段按入口生成，单条插入使用自动提交，初始审计时间由数据库维护。
         ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
         log.info("User created image: operatorId={}, imageId={}, auditStatus={}", operatorId, image.getId(), image.getAuditStatus());
+        // 仅审核通过的图片进入检索索引；用户新增为待审核状态，无需投递无意义的删除消息。
+        if (adminOperation) {
+            imageSearchService.publishIndexSync(image.getId());
+        }
     }
 
     /**
@@ -242,6 +292,7 @@ public class ImageServiceImpl implements ImageService {
         int deleted = imageMapper.deleteById(id);
         ThrowUtils.throwIf(deleted == 0, ErrorCode.RESOURCE_NOT_FOUND);
         log.info("Admin deleted image: operatorId={}, imageId={}", operatorId, id);
+        imageSearchService.publishIndexSync(id);
     }
 
     /**
@@ -269,7 +320,7 @@ public class ImageServiceImpl implements ImageService {
     public AdminImagePageVo pageAdminImages(Long viewerId, AdminImageQueryRequest request) {
         ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         validateCreatedAtRange(request.getCreatedAtStart(), request.getCreatedAtEnd());
-        // name 与 category 为字面包含匹配，显式转义下划线，搜索值通过占位参数绑定。
+        // name 为字面包含匹配，显式转义下划线；分类按 JSON 数组元素精确匹配。
         var query = Wrappers.<Image>lambdaQuery()
                 .eq(request.getId() != null, Image::getId, request.getId())
                 .eq(request.getSpaceId() != null, Image::getSpaceId, request.getSpaceId())
@@ -278,8 +329,8 @@ public class ImageServiceImpl implements ImageService {
                 .eq(request.getVipOnly() != null, Image::getVipOnly, request.getVipOnly())
                 .apply(request.getName() != null, "name LIKE {0} ESCAPE '!'",
                         containsPattern(request.getName()))
-                .apply(request.getCategory() != null, "category LIKE {0} ESCAPE '!'",
-                        containsPattern(request.getCategory()))
+                .apply(request.getCategory() != null, "JSON_CONTAINS(categories, JSON_QUOTE({0}))",
+                        request.getCategory())
                 .ge(request.getCreatedAtStart() != null, Image::getCreatedAt,
                         request.getCreatedAtStart())
                 .le(request.getCreatedAtEnd() != null, Image::getCreatedAt,
@@ -323,6 +374,47 @@ public class ImageServiceImpl implements ImageService {
      */
     @Override
     public ImagePageVo pageImages(Long viewerId, ImageQueryRequest request) {
+        validatePublicGalleryAccess(viewerId, request);
+        Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()),
+                buildPublicImageQuery(request).orderByDesc(Image::getId));
+        // 列表只下发卡片渲染字段，说明、标签与原图地址统一由详情接口按权益返回。
+        List<ImageVo> records = result.getRecords().stream().map(this::toImageVo).toList();
+        return new ImagePageVo(records, result.getTotal(), request.getPage(), request.getPageSize());
+    }
+
+    /**
+     * 分页搜索公共图库：ES 负责候选召回与排序，MySQL 负责回填卡片字段并复核可见性。
+     *
+     * <p>ES 未启用、检索异常或深分页超出结果窗口时降级为 MySQL 模糊查询；
+     * 回填时以数据库状态为准，过滤索引同步延迟期间被删除或驳回的图片。</p>
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param request 关键词、筛选条件与分页参数
+     * @return 图片分页结果
+     */
+    @Override
+    public ImagePageVo pageSearchImages(Long viewerId, ImageSearchRequest request) {
+        validatePublicGalleryAccess(viewerId, request);
+        ImageSearchHits hits = imageSearchService.searchImageIds(request);
+        if (hits == null) {
+            log.info("Image keyword search fell back to MySQL: viewerId={}, page={}",
+                    viewerId, request.getPage());
+            Page<Image> fallback = imageMapper.selectPage(
+                    new Page<>(request.getPage(), request.getPageSize()), buildSearchFallbackQuery(request));
+            List<ImageVo> records = fallback.getRecords().stream().map(this::toImageVo).toList();
+            return new ImagePageVo(records, fallback.getTotal(), request.getPage(), request.getPageSize());
+        }
+        return new ImagePageVo(fillImageVos(hits.getIds()), hits.getTotal(),
+                request.getPage(), request.getPageSize());
+    }
+
+    /**
+     * 校验公共图库查询的登录态、时间范围与暂未接入的空间筛选。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param request 查询条件
+     */
+    private void validatePublicGalleryAccess(Long viewerId, ImageQueryRequest request) {
         ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         validateCreatedAtRange(request.getCreatedAtStart(), request.getCreatedAtEnd());
         UserAccount viewer = userService.findAccountForAuthentication(viewerId);
@@ -332,13 +424,56 @@ public class ImageServiceImpl implements ImageService {
         // 接入后替换以下临时分支，无匹配空间时返回空页；当前不能静默忽略空间筛选条件。
         ThrowUtils.throwIf(request.getSpaceName() != null, ErrorCode.SERVICE_UNAVAILABLE,
                 "空间名称查询尚未接入空间服务");
-        // 到期当天仍可查看，管理员沿用平台权限规则；客户端筛选不能放宽此范围。
-        boolean vipAccess = hasVipAccess(viewer);
-        var query = Wrappers.<Image>lambdaQuery()
+    }
+
+    /**
+     * 按候选 ID 从 MySQL 回填列表卡片，并保持 ES 返回的顺序。
+     *
+     * @param ids ES 返回的候选图片 ID，已按相关度或创建时间排序
+     * @return 通过可见性复核的卡片列表
+     */
+    private List<ImageVo> fillImageVos(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Image> imageById = new HashMap<>(ids.size());
+        for (Image image : imageMapper.selectBatchIds(ids)) {
+            imageById.put(image.getId(), image);
+        }
+        List<ImageVo> records = new ArrayList<>(ids.size());
+        Set<Long> seenIds = new HashSet<>(ids.size());
+        for (Long id : ids) {
+            if (!seenIds.add(id)) {
+                continue;
+            }
+            Image image = imageById.get(id);
+            if (image == null) {
+                continue;
+            }
+            // 索引同步存在延迟，回填时以数据库状态为准；公共图库不为上传者放行未通过审核的图片。
+            boolean visible = image.getAuditStatus() != null
+                    && image.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
+            if (!visible) {
+                continue;
+            }
+            records.add(toImageVo(image));
+        }
+        return records;
+    }
+
+    /**
+     * 构建公共图库的基础筛选条件，普通查询与关键词降级共用。
+     *
+     * @param request 已校验的查询条件
+     * @return 条件构造器，排序由调用方追加
+     */
+    private LambdaQueryWrapper<Image> buildPublicImageQuery(ImageQueryRequest request) {
+        // VIP 仅限制原图下载，列表对所有有效登录用户展示全部已审核图片；客户端筛选不能放宽审核范围。
+        LambdaQueryWrapper<Image> query = Wrappers.<Image>lambdaQuery()
                 .eq(Image::getAuditStatus, ImageConstant.AUDIT_STATUS_APPROVED)
-                .eq(!vipAccess, Image::getVipOnly, ImageConstant.VIP_ONLY_DISABLED)
                 .eq(request.getVipOnly() != null, Image::getVipOnly, request.getVipOnly())
-                .eq(request.getCategory() != null, Image::getCategory, request.getCategory())
+                .apply(request.getCategory() != null, "JSON_CONTAINS(categories, JSON_QUOTE({0}))",
+                        request.getCategory())
                 .eq(request.getFormat() != null, Image::getFormat, request.getFormat())
                 .apply(request.getName() != null, "name LIKE {0} ESCAPE '!'", containsPattern(request.getName()))
                 .ge(request.getCreatedAtStart() != null, Image::getCreatedAt, request.getCreatedAtStart())
@@ -347,32 +482,171 @@ public class ImageServiceImpl implements ImageService {
         for (String tag : normalizeTags(request.getTags())) {
             query.apply("JSON_CONTAINS(tags, JSON_QUOTE({0}))", tag);
         }
-        query.orderByDesc(Image::getId);
-        Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()), query);
-        // 复用地址组装逻辑，再投影到独立的公开字段白名单，管理信息不会进入响应。
-        // 上传者昵称与头像用一次批量查询回填，避免列表逐条查询用户。
-        Map<Long, UserAccount> uploaders = new HashMap<>();
-        for (UserAccount account : userService.findPublicAccountsByIds(result.getRecords().stream()
-                .map(Image::getUploaderId).filter(Objects::nonNull).distinct().toList())) {
-            uploaders.put(account.getId(), account);
-        }
-        List<ImageVo> records = result.getRecords().stream().map(image -> {
-            ImageVo vo = BeanUtil.copyProperties(toAdminImageVo(image), ImageVo.class);
-            UserAccount uploader = uploaders.get(image.getUploaderId());
-            if (uploader != null) {
-                vo.setUploader(new ImageUploaderVo(uploader.getId(), uploader.getDisplayName(),
-                        uploader.getAvatarUrl()));
-            }
-            return vo;
-        }).toList();
-        return new ImagePageVo(records, result.getTotal(), request.getPage(), request.getPageSize());
+        return query;
     }
 
     /**
-     * 判断用户是否具备 VIP 图片查看权限，管理员默认具备，VIP 在到期当天仍可查看。
+     * 构建关键词搜索的 MySQL 降级条件：在名称、说明与标签内做包含匹配。
+     *
+     * @param request 包含非空关键词的搜索条件
+     * @return 带排序的条件构造器
+     */
+    private LambdaQueryWrapper<Image> buildSearchFallbackQuery(ImageSearchRequest request) {
+        LambdaQueryWrapper<Image> query = buildPublicImageQuery(request);
+        String keywordPattern = containsPattern(request.getKeyword());
+        String tagPattern = "%" + request.getKeyword() + "%";
+        query.and(wrapper -> wrapper
+                .apply("name LIKE {0} ESCAPE '!'", keywordPattern)
+                .or().apply("description LIKE {0} ESCAPE '!'", keywordPattern)
+                .or().apply("JSON_SEARCH(tags, 'one', {0}) IS NOT NULL", tagPattern));
+        if (ImageConstant.SEARCH_SORT_LATEST.equals(request.getSort())) {
+            query.orderByDesc(Image::getCreatedAt).orderByDesc(Image::getId);
+        } else {
+            query.orderByDesc(Image::getId);
+        }
+        return query;
+    }
+
+    /**
+     * 读取单张图片详情，按当前用户可见范围与下载权益组装响应。
+     * 已审核图片对所有有效登录用户可见；未审核或未通过仅上传者本人可见。
+     * 无下载权益时不返回原图地址，仅返回限宽预览地址。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param id 目标图片 ID
+     * @return 图片详情，未找到或无权查看时抛出 4040
+     */
+    @Override
+    public ImageDetailVo getImageDetail(Long viewerId, Long id) {
+        ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
+        ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
+        Image image = imageMapper.selectById(id);
+        boolean owner = image != null && Objects.equals(image.getUploaderId(), viewerId);
+        // 未通过审核的图片只对上传者开放，避免通过 ID 探测待审核内容。
+        boolean approved = image != null && image.getAuditStatus() != null
+                && image.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
+        ThrowUtils.throwIf(!approved && !owner, ErrorCode.RESOURCE_NOT_FOUND);
+        UserAccount viewer = userService.findAccountForAuthentication(viewerId);
+        ThrowUtils.throwIf(viewer == null || !UserConstant.STATUS_ACTIVE.equals(viewer.getStatus()),
+                ErrorCode.INVALID_ACCESS_TOKEN);
+        // 上传者本人始终可以下载自己的图片；其余用户下载 VIP 图片需要有效 VIP 权益或管理员身份。
+        boolean vipLimited = image.getVipOnly() != null && image.getVipOnly() != ImageConstant.VIP_ONLY_DISABLED;
+        boolean downloadable = owner || !vipLimited || hasVipAccess(viewer);
+        // 仅公共图库可见（已过审）图片计入浏览量，上传者查看自己的待审核图片不计数。
+        if (approved) {
+            recordViewCount(id);
+        }
+        ImageDetailVo vo = new ImageDetailVo();
+        BeanUtil.copyProperties(image, vo, CopyOptions.create().setIgnoreNullValue(true));
+        vo.setTags(normalizeTags(image.getTags()));
+        // 详情页优先使用上传时已存储的压缩图（WebP），避免每次访问触发数据万象实时转码；
+        // 历史数据缺少压缩图时回退到限宽预览地址，保证展示地址始终可用。
+        vo.setPreviewUrl(StringUtils.hasText(image.getThumbnailObjectKey())
+                ? cosUtil.getObjectUrl(image.getThumbnailObjectKey())
+                : cosUtil.getPreviewUrl(image.getOriginalObjectKey(), ImageConstant.PREVIEW_MAX_WIDTH));
+        vo.setOriginalUrl(downloadable ? cosUtil.getObjectUrl(image.getOriginalObjectKey()) : null);
+        vo.setDownloadable(downloadable);
+        if (image.getUploaderId() != null) {
+            userService.findPublicAccountsByIds(List.of(image.getUploaderId())).stream().findFirst()
+                    .ifPresent(uploader -> vo.setUploader(new ImageUploaderVo(uploader.getId(),
+                            uploader.getDisplayName(), uploader.getAvatarUrl())));
+        }
+        return vo;
+    }
+
+    /**
+     * 分页查询与目标图片相关的已审核图片。
+     * 优先使用 ES 检索出的候选列表，ES 不可用时回落到 MySQL 标签重叠查询；分页只在候选列表上切片，
+     * 保证同一缓存周期内各页顺序稳定，回填时以数据库为准再做一次可见性过滤。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param id 目标图片 ID
+     * @param page 页码，从 1 开始
+     * @param pageSize 每页条数，取值范围为 1 到 {@code ImageConstant.RELATED_IMAGE_PAGE_SIZE_MAX}
+     * @return 相关图片分页结果
+     */
+    @Override
+    public RelatedImagePageVo getRelatedImages(Long viewerId, Long id, int page, int pageSize) {
+        ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
+        ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
+        ThrowUtils.throwIf(page < 1, ErrorCode.VALIDATION_FAILED, "页码不合法");
+        ThrowUtils.throwIf(pageSize <= 0 || pageSize > ImageConstant.RELATED_IMAGE_PAGE_SIZE_MAX,
+                ErrorCode.VALIDATION_FAILED, "相关图片数量不合法");
+        Image source = imageMapper.selectById(id);
+        boolean owner = source != null && Objects.equals(source.getUploaderId(), viewerId);
+        boolean approved = source != null && source.getAuditStatus() != null
+                && source.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
+        // 目标图片不可见时按资源不存在处理，避免通过 ID 探测待审核内容。
+        ThrowUtils.throwIf(!approved && !owner, ErrorCode.RESOURCE_NOT_FOUND);
+
+        int start = (page - 1) * pageSize;
+        if (start >= ImageConstant.RELATED_IMAGE_TOTAL_MAX) {
+            return new RelatedImagePageVo(List.of(), page, pageSize, false);
+        }
+        List<Long> candidateIds = imageSearchService.findRelatedImageIds(source);
+        if (candidateIds.isEmpty()) {
+            List<String> tags = normalizeTags(source.getTags());
+            if (!tags.isEmpty()) {
+                // 一次性取满总上限，分页只在其上切片，避免每页重复查询数据库。
+                candidateIds = imageMapper.selectRelatedIdsByTags(id, tags, ImageConstant.RELATED_IMAGE_TOTAL_MAX);
+            }
+        }
+        int candidateLimit = Math.min(candidateIds.size(), ImageConstant.RELATED_IMAGE_TOTAL_MAX);
+        if (start >= candidateLimit) {
+            return new RelatedImagePageVo(List.of(), page, pageSize, false);
+        }
+        List<Long> pageIds = candidateIds.subList(start, Math.min(start + pageSize, candidateLimit));
+        Map<Long, Image> imageById = new HashMap<>(pageIds.size());
+        for (Image image : imageMapper.selectBatchIds(pageIds)) {
+            imageById.put(image.getId(), image);
+        }
+        List<ImageVo> related = new ArrayList<>(pageIds.size());
+        Set<Long> seenIds = new HashSet<>(pageIds.size());
+        for (Long candidateId : pageIds) {
+            if (!seenIds.add(candidateId)) {
+                continue;
+            }
+            Image image = imageById.get(candidateId);
+            if (image == null) {
+                continue;
+            }
+            // 索引同步存在延迟，回填时以数据库状态为准，过滤已被删除或驳回的图片。
+            boolean visible = image.getAuditStatus() != null
+                    && image.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
+            if (!visible && !Objects.equals(image.getUploaderId(), viewerId)) {
+                continue;
+            }
+            related.add(toImageVo(image));
+        }
+        boolean hasMore = start + pageSize < candidateLimit;
+        return new RelatedImagePageVo(related, page, pageSize, hasMore);
+    }
+
+    /**
+     * 将图片实体投影为公共图库列表卡片字段，避免说明、标签与原图地址进入列表响应。
+     *
+     * @param image 图片实体
+     * @return 仅含列表渲染字段的卡片信息
+     */
+    private ImageVo toImageVo(Image image) {
+        ImageVo vo = new ImageVo();
+        vo.setId(image.getId());
+        vo.setName(image.getName());
+        vo.setCategories(image.getCategories());
+        vo.setThumbnailUrl(StringUtils.hasText(image.getThumbnailObjectKey())
+                ? cosUtil.getObjectUrl(image.getThumbnailObjectKey())
+                : null);
+        vo.setWidth(image.getWidth());
+        vo.setHeight(image.getHeight());
+        vo.setVipOnly(image.getVipOnly());
+        return vo;
+    }
+
+    /**
+     * 判断用户是否具备 VIP 图片下载权益，管理员默认具备，VIP 在到期当天仍可下载。
      *
      * @param viewer 已通过登录校验的用户账号
-     * @return 可查看 VIP 图片时为 true
+     * @return 可下载 VIP 图片时为 true
      */
     private boolean hasVipAccess(UserAccount viewer) {
         return UserConstant.ROLE_ADMIN.equals(viewer.getPlatformRole())
@@ -394,7 +668,8 @@ public class ImageServiceImpl implements ImageService {
         var query = Wrappers.<Image>lambdaQuery()
                 .eq(Image::getUploaderId, ownerId)
                 .eq(request.getAuditStatus() != null, Image::getAuditStatus, request.getAuditStatus())
-                .eq(request.getCategory() != null, Image::getCategory, request.getCategory())
+                .apply(request.getCategory() != null, "JSON_CONTAINS(categories, JSON_QUOTE({0}))",
+                        request.getCategory())
                 .apply(request.getName() != null, "name LIKE {0} ESCAPE '!'", containsPattern(request.getName()))
                 .orderByDesc(Image::getId);
         Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()), query);
@@ -426,8 +701,8 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(operatorId == null || operatorId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         Long id = request == null ? null : request.getId();
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
-        // 空字符串清空说明、分类，以及空数组清空标签，均属于有效更新；目标 ID 不计入可更新字段。
-        ThrowUtils.throwIf(BeanUtil.isEmpty(request, "id"),
+        // 空字符串清空说明、空数组清空标签或分类，均属于有效更新；目标 ID 不计入可更新字段。
+        ThrowUtils.throwIf(BeanUtil.isEmpty(request, "id") && request.getCategories() == null,
                 ErrorCode.VALIDATION_FAILED, "至少提交一个可更新字段");
         Image update = new Image();
         update.setId(id);
@@ -439,6 +714,9 @@ public class ImageServiceImpl implements ImageService {
         }
         if (request.getTags() != null) {
             update.setTags(normalizeTags(request.getTags()));
+        }
+        if (request.getCategories() != null) {
+            update.setCategories(normalizeCategories(request.getCategories()));
         }
         if (request.getImageUrl() != null) {
             ThrowUtils.throwIf(!StringUtils.hasText(request.getImageUrl()), ErrorCode.VALIDATION_FAILED);
@@ -457,6 +735,8 @@ public class ImageServiceImpl implements ImageService {
                         .set(Image::getAuditorId, audit.getAuditorId())
                         .set(Image::getAuditTime, audit.getAuditTime())) != 1,
                 ErrorCode.RESOURCE_NOT_FOUND);
+        // 管理员编辑后自动通过审核，写库成功后同步索引。
+        imageSearchService.publishIndexSync(id);
     }
 
     /**
@@ -470,8 +750,8 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(operatorId == null || operatorId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         Long id = request == null ? null : request.getId();
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
-        // 空字符串清空说明、分类，以及空数组清空标签，均属于有效更新；目标 ID 不计入可更新字段。
-        ThrowUtils.throwIf(BeanUtil.isEmpty(request, "id"),
+        // 空字符串清空说明、空数组清空标签或分类，均属于有效更新；目标 ID 不计入可更新字段。
+        ThrowUtils.throwIf(BeanUtil.isEmpty(request, "id") && request.getCategories() == null,
                 ErrorCode.VALIDATION_FAILED, "至少提交一个可更新字段");
         Image existing = imageMapper.selectById(id);
         ThrowUtils.throwIf(existing == null, ErrorCode.RESOURCE_NOT_FOUND);
@@ -487,6 +767,9 @@ public class ImageServiceImpl implements ImageService {
         }
         if (request.getTags() != null) {
             update.setTags(normalizeTags(request.getTags()));
+        }
+        if (request.getCategories() != null) {
+            update.setCategories(normalizeCategories(request.getCategories()));
         }
         if (request.getImageUrl() != null) {
             ThrowUtils.throwIf(!StringUtils.hasText(request.getImageUrl()), ErrorCode.VALIDATION_FAILED);
@@ -512,6 +795,8 @@ public class ImageServiceImpl implements ImageService {
                 .set(Image::getAuditTime, audit.getAuditTime()));
         ThrowUtils.throwIf(updated != 1, ErrorCode.RESOURCE_NOT_FOUND);
         log.info("User updated image: operatorId={}, imageId={}", operatorId, id);
+        // 用户编辑后图片回到待审核，消费端会据此从索引中移除。
+        imageSearchService.publishIndexSync(id);
     }
 
     /**
@@ -532,6 +817,7 @@ public class ImageServiceImpl implements ImageService {
         int deleted = imageMapper.deleteById(id);
         ThrowUtils.throwIf(deleted == 0, ErrorCode.RESOURCE_NOT_FOUND);
         log.info("User deleted image: operatorId={}, imageId={}", operatorId, id);
+        imageSearchService.publishIndexSync(id);
     }
 
     /**
@@ -599,6 +885,8 @@ public class ImageServiceImpl implements ImageService {
             ThrowUtils.throwException(ErrorCode.CONFLICT, "该图片已被审核，或被其他管理员处理，请刷新后重试");
         }
         log.info("Admin audited image: auditorId={}, imageId={}, auditStatus={}", auditorId, id, auditStatus);
+        // 审核结果决定图片是否可见，通过时写入索引，不通过时由消费端删除文档。
+        imageSearchService.publishIndexSync(id);
     }
 
     /**
@@ -663,6 +951,32 @@ public class ImageServiceImpl implements ImageService {
     }
 
     /**
+     * 规整分类数组：去空白、去重、限制数量，并校验元素属于分类闭集或兜底「其它」。
+     * 提交 null 或空列表时返回只含「其它」的列表，保证数据库分类列始终非空。
+     *
+     * @param categories 调用方提交的分类列表，可为空
+     * @return 可直接写入 JSON 列的分类列表
+     */
+    private static List<String> normalizeCategories(List<String> categories) {
+        if (categories == null) {
+            return List.of(ImageConstant.CATEGORY_OTHER);
+        }
+        List<String> normalized = categories.stream()
+                .filter(Objects::nonNull)
+                .map(String::strip)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .limit(ImageConstant.CATEGORY_MAX_COUNT)
+                .toList();
+        for (String category : normalized) {
+            ThrowUtils.throwIf(!ImageConstant.GALLERY_CATEGORIES.contains(category)
+                            && !ImageConstant.CATEGORY_OTHER.equals(category),
+                    ErrorCode.VALIDATION_FAILED, "图片分类不在允许范围内");
+        }
+        return normalized.isEmpty() ? List.of(ImageConstant.CATEGORY_OTHER) : normalized;
+    }
+
+    /**
      * 去除标签首尾空白、过滤空标签并去重，无标签时返回空列表。
      *
      * @param tags 调用方提交的标签列表，可为空
@@ -688,5 +1002,155 @@ public class ImageServiceImpl implements ImageService {
      */
     private static String containsPattern(String value) {
         return value == null ? null : "%" + value.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    /**
+     * 记录一次公共图片详情浏览，将增量累加到 Redis 分片 ZSET，等待定时任务刷入数据库。
+     * Redis 异常时仅告警并丢弃本次计数，不影响详情接口返回。
+     *
+     * @param imageId 目标图片 ID
+     */
+    private void recordViewCount(Long imageId) {
+        try {
+            redisTemplate.opsForZSet().incrementScore(viewDeltaKey(imageId), imageId.toString(), 1);
+        } catch (Exception e) {
+            log.warn("Failed to record view count: imageId={}", imageId, e);
+        }
+    }
+
+    /**
+     * 消费 Redis 分片 ZSET 中暂存的浏览量增量并批量刷入 image 表。
+     * 通过分布式锁保证多实例下同一轮仅一个实例执行；在数量与时间双重预算内循环消费，
+     * 批量 UPDATE 失败时中止本轮，增量留待下一轮重试；软删图片被 SQL 条件跳过，增量视为已消费。
+     */
+    @Override
+    public void flushViewCountDeltas() {
+        String token = UUID.randomUUID().toString();
+        Boolean locked = redisTemplate.opsForValue().setIfAbsent(VIEW_FLUSH_LOCK_KEY, token, LOCK_TTL);
+        if (!Boolean.TRUE.equals(locked)) {
+            // 锁被其他实例持有时本轮直接跳过，下一轮触发时再竞争。
+            return;
+        }
+        long deadline = System.nanoTime() + TIME_BUDGET.toNanos();
+        long processedImages = 0;
+        long flushedViews = 0;
+        try {
+            for (int slot = 0; slot < VIEW_DELTA_SLOT_COUNT; slot++) {
+                String key = VIEW_DELTA_KEY_PREFIX + slot;
+                while (processedImages < MAX_IMAGES_PER_ROUND && System.nanoTime() < deadline) {
+                    List<ViewCountDelta> batch = pollDeltas(key, BATCH_SIZE);
+                    if (batch.isEmpty()) {
+                        break;
+                    }
+                    imageMapper.batchIncreaseViewCount(batch);
+                    consumeDeltas(key, batch);
+                    processedImages += batch.size();
+                    flushedViews += batch.stream().mapToLong(ViewCountDelta::getDelta).sum();
+                }
+            }
+            warnBacklogIfExceeded();
+            if (processedImages > 0) {
+                log.info("Flushed view count deltas: images={}, views={}", processedImages, flushedViews);
+            }
+        } catch (Exception e) {
+            // 批量刷库或扣减失败时剩余增量保留在 ZSET，下一轮重新消费；浏览量宁可重复累计不可丢失。
+            log.error("Failed to flush view count deltas: processedImages={}", processedImages, e);
+        } finally {
+            releaseFlushLock(token);
+        }
+    }
+
+    /**
+     * 读取一个分片中累计增量最大的若干图片，返回图片 ID 与当前累计增量的列表。
+     *
+     * @param key 分片 ZSET 键
+     * @param count 最多读取的成员数量
+     * @return 图片 ID 与对应增量的列表，分片为空时返回空列表
+     */
+    private List<ViewCountDelta> pollDeltas(String key, long count) {
+        Set<ZSetOperations.TypedTuple<String>> tuples =
+                redisTemplate.opsForZSet().reverseRangeWithScores(key, 0, count - 1);
+        if (tuples == null || tuples.isEmpty()) {
+            return List.of();
+        }
+        List<ViewCountDelta> deltas = new ArrayList<>(tuples.size());
+        for (ZSetOperations.TypedTuple<String> tuple : tuples) {
+            String member = tuple.getValue();
+            Double score = tuple.getScore();
+            if (member != null && score != null && score >= 1) {
+                deltas.add(new ViewCountDelta(Long.parseLong(member), score.longValue()));
+            }
+        }
+        return deltas;
+    }
+
+    /**
+     * 原子扣减已刷入数据库的增量，防止读取到删除间隙内新到达的增量被整条移除。
+     *
+     * @param key 分片 ZSET 键
+     * @param batch 已成功刷库的图片增量列表
+     */
+    private void consumeDeltas(String key, List<ViewCountDelta> batch) {
+        List<String> args = new ArrayList<>(batch.size() * 2);
+        for (ViewCountDelta delta : batch) {
+            args.add(delta.getId().toString());
+            args.add(Long.toString(delta.getDelta()));
+        }
+        redisTemplate.execute(CONSUME_DELTAS_SCRIPT, List.of(key), args.toArray());
+    }
+
+    /**
+     * 比对令牌释放刷库分布式锁，锁已过期或被其他实例持有时不做任何操作。
+     *
+     * @param token 抢锁时生成的唯一令牌
+     */
+    private void releaseFlushLock(String token) {
+        try {
+            redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(VIEW_FLUSH_LOCK_KEY), token);
+        } catch (Exception e) {
+            // 锁有 TTL 兜底自动过期，释放失败无需特殊处理。
+            log.warn("Failed to release view count flush lock, will expire by TTL", e);
+        }
+    }
+
+    /**
+     * 各分片剩余积压超过阈值时输出告警日志，提示消费速度追不上浏览写入速度。
+     */
+    private void warnBacklogIfExceeded() {
+        long backlog = 0;
+        for (int slot = 0; slot < VIEW_DELTA_SLOT_COUNT; slot++) {
+            Long size = redisTemplate.opsForZSet().zCard(VIEW_DELTA_KEY_PREFIX + slot);
+            if (size != null) {
+                backlog += size;
+            }
+        }
+        if (backlog > BACKLOG_WARN_THRESHOLD) {
+            log.warn("View count delta backlog exceeds threshold: backlog={}, threshold={}",
+                    backlog, BACKLOG_WARN_THRESHOLD);
+        }
+    }
+
+    /**
+     * 计算图片所属的浏览量增量分片键。
+     *
+     * @param imageId 图片 ID
+     * @return 分片 ZSET 键
+     */
+    private static String viewDeltaKey(Long imageId) {
+        return VIEW_DELTA_KEY_PREFIX + Math.floorMod(imageId, VIEW_DELTA_SLOT_COUNT);
+    }
+
+    /**
+     * 加载资源目录中的 Redis Lua 脚本，脚本缺失时中止类初始化。
+     *
+     * @param location classpath 下的脚本位置
+     * @return 返回整数的 Redis 脚本
+     */
+    private static RedisScript<Long> loadScript(String location) {
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource(location));
+        script.setResultType(Long.class);
+        script.afterPropertiesSet();
+        return script;
     }
 }
