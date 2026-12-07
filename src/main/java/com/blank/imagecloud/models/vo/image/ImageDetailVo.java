@@ -59,4 +59,10 @@ public class ImageDetailVo {
 
     @Schema(description = "创建时间，使用本地日期时间", type = "string", format = "local-date-time")
     LocalDateTime createdAt;
+
+    @Schema(description = "所属空间 ID，公共图库图片为空", nullable = true)
+    Long spaceId;
+
+    @Schema(description = "当前用户是否可编辑或删除该图片，仅空间图片可能为 true")
+    Boolean editable;
 }

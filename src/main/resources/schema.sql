@@ -50,6 +50,7 @@ CREATE TABLE image (
     file_size BIGINT NOT NULL COMMENT '原图大小，单位字节',
     width INT NOT NULL COMMENT '原图宽度，单位像素',
     height INT NOT NULL COMMENT '原图高度，单位像素',
+    main_color INT DEFAULT NULL COMMENT '数据万象主色调，0xRRGGBB，为空表示未建立颜色索引',
     vip_only TINYINT NOT NULL DEFAULT 0 COMMENT 'VIP 查看限制，0 无限制，1 仅有效 VIP 可查看，仍需校验空间权限',
     view_count INT NOT NULL DEFAULT 0 COMMENT '图片浏览量，默认 0',
     audit_status TINYINT NOT NULL DEFAULT 0 COMMENT '审核状态，0 未审核，1 通过，2 不通过',
@@ -65,6 +66,7 @@ CREATE TABLE image (
     PRIMARY KEY (id),
     KEY idx_image_space (space_id, is_delete, id),
     KEY idx_image_categories (space_id, is_delete, (CAST(categories AS CHAR(16) ARRAY)), id),
+    KEY idx_image_hot (space_id, audit_status, is_delete, view_count, id),
     KEY idx_image_original_object (original_object_key),
     KEY idx_image_source_url (source_url),
     CONSTRAINT chk_image_categories CHECK (JSON_TYPE(categories) = 'ARRAY'),
@@ -85,3 +87,142 @@ CREATE TABLE IF NOT EXISTS image_import_cursor (
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最近更新时间',
     PRIMARY KEY (query)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='批量导入主题游标';
+
+CREATE TABLE image_favorite (
+    id BIGINT NOT NULL COMMENT '收藏记录 ID，雪花算法生成',
+    user_id BIGINT NOT NULL COMMENT '收藏用户 ID',
+    image_id BIGINT NOT NULL COMMENT '被收藏图片 ID',
+    image_name VARCHAR(64) NOT NULL DEFAULT '' COMMENT '收藏时的图片名称快照，图片失效后仍用于列表展示',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '收藏时间，数据库生成，秒精度',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_favorite_user_image (user_id, image_id),
+    KEY idx_favorite_image (image_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='图片收藏关系';
+
+-- 个人空间与团队空间共用一张表；个人空间通过生成列唯一索引保证一人仅一个。
+-- 生效容量上限由生成列实时计算：管理员覆盖优先，其次为角色模板容量与扩展包之和，-1 表示不限。
+CREATE TABLE space (
+    id BIGINT NOT NULL COMMENT '空间 ID，雪花算法生成',
+    name VARCHAR(32) NOT NULL COMMENT '空间名称，个人空间由服务端生成',
+    space_type VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '空间类型，PERSONAL 个人，TEAM 团队',
+    owner_id BIGINT NOT NULL COMMENT '所有者用户 ID',
+    base_capacity_bytes BIGINT NOT NULL COMMENT '按所有者身份快照的角色模板容量，-1 表示不限',
+    extra_capacity_bytes BIGINT NOT NULL DEFAULT 0 COMMENT '扩展包累加容量',
+    capacity_override_bytes BIGINT DEFAULT NULL COMMENT '管理员专属容量覆盖，-1 表示不限，为空表示未覆盖',
+    capacity_limit_bytes BIGINT GENERATED ALWAYS AS (
+        CASE
+            WHEN COALESCE(capacity_override_bytes, base_capacity_bytes) < 0 THEN -1
+            ELSE COALESCE(capacity_override_bytes, base_capacity_bytes + extra_capacity_bytes)
+        END
+    ) STORED COMMENT '生效容量上限，-1 表示不限，由生成列维护',
+    used_bytes BIGINT NOT NULL DEFAULT 0 COMMENT '已用容量，未删除图片原图大小之和',
+    image_count INT NOT NULL DEFAULT 0 COMMENT '图片张数，仅展示与对账使用，不作为上限',
+    is_delete TINYINT NOT NULL DEFAULT 0 COMMENT '逻辑删除，0 未删除，1 已删除',
+    personal_owner_key BIGINT GENERATED ALWAYS AS
+        (IF(space_type = 'PERSONAL', owner_id, NULL)) STORED COMMENT '个人空间所有者，用于唯一约束',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，秒精度',
+    edit_time DATETIME DEFAULT (created_at) COMMENT '最近一次编辑时间，初始为创建时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_space_personal_owner (personal_owner_key),
+    KEY idx_space_owner (owner_id, is_delete, space_type),
+    CONSTRAINT chk_space_type CHECK (space_type IN ('PERSONAL', 'TEAM')),
+    CONSTRAINT chk_space_base_capacity CHECK (base_capacity_bytes >= -1),
+    CONSTRAINT chk_space_extra_capacity CHECK (extra_capacity_bytes >= 0),
+    CONSTRAINT chk_space_used_bytes CHECK (used_bytes >= 0),
+    CONSTRAINT chk_space_image_count CHECK (image_count >= 0),
+    CONSTRAINT chk_space_is_delete CHECK (is_delete IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='空间';
+
+-- 空间成员关系；个人空间只写入所有者一条，团队空间按角色共同管理。
+CREATE TABLE space_member (
+    id BIGINT NOT NULL COMMENT '成员记录 ID，雪花算法生成',
+    space_id BIGINT NOT NULL COMMENT '空间 ID',
+    user_id BIGINT NOT NULL COMMENT '成员用户 ID',
+    role VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '空间角色，OWNER 所有者，EDITOR 编辑者，VIEWER 查看者',
+    joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '加入时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_space_member (space_id, user_id),
+    KEY idx_space_member_user (user_id),
+    CONSTRAINT chk_space_member_role CHECK (role IN ('OWNER', 'EDITOR', 'VIEWER'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='空间成员';
+
+-- 容量扩展包购买与发放记录，模拟支付下单即完成并立即累加空间扩容容量。
+CREATE TABLE space_capacity_pack (
+    id BIGINT NOT NULL COMMENT '记录 ID，雪花算法生成',
+    space_id BIGINT NOT NULL COMMENT '空间 ID',
+    buyer_id BIGINT NOT NULL COMMENT '购买或发放操作人用户 ID',
+    pack_code VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '套餐编码快照',
+    capacity_bytes_delta BIGINT NOT NULL COMMENT '本次扩容字节数',
+    price_cents INT NOT NULL DEFAULT 0 COMMENT '下单时价格快照，单位分，管理员发放为 0',
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL DEFAULT 'COMPLETED' COMMENT '状态，PENDING 待支付，COMPLETED 已完成，CANCELLED 已取消',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，秒精度',
+
+    PRIMARY KEY (id),
+    KEY idx_capacity_pack_space (space_id, created_at),
+    CONSTRAINT chk_capacity_pack_delta CHECK (capacity_bytes_delta > 0),
+    CONSTRAINT chk_capacity_pack_price CHECK (price_cents >= 0),
+    CONSTRAINT chk_capacity_pack_status CHECK (status IN ('PENDING', 'COMPLETED', 'CANCELLED'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='空间容量扩展包记录';
+
+-- 按平台角色维护的空间配额策略，管理员可在线调整；缺少对应行时应用使用代码默认值。
+CREATE TABLE space_quota_policy (
+    id BIGINT NOT NULL COMMENT '策略 ID，雪花算法生成',
+    platform_role VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '平台角色，USER/VIP/ADMIN 各一条',
+    max_team_spaces INT NOT NULL COMMENT '可创建团队空间数量上限，-1 表示不限',
+    personal_capacity_bytes BIGINT NOT NULL COMMENT '个人空间默认容量，-1 表示不限',
+    team_capacity_bytes BIGINT NOT NULL COMMENT '团队空间默认容量，-1 表示不限',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，秒精度',
+    edit_time DATETIME DEFAULT (created_at) COMMENT '最近一次编辑时间，初始为创建时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_space_quota_role (platform_role),
+    CONSTRAINT chk_space_quota_role CHECK (platform_role IN ('USER', 'VIP', 'ADMIN')),
+    CONSTRAINT chk_space_quota_max_team CHECK (max_team_spaces >= -1),
+    CONSTRAINT chk_space_quota_personal CHECK (personal_capacity_bytes >= -1),
+    CONSTRAINT chk_space_quota_team CHECK (team_capacity_bytes >= -1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='空间配额策略';
+
+-- AI 改图任务；输入图、涂抹图与结果图仅保存在 ai-tmp 临时前缀，不写入图片主表。
+CREATE TABLE ai_edit_task (
+    id BIGINT NOT NULL COMMENT '任务 ID，雪花算法生成',
+    user_id BIGINT NOT NULL COMMENT '发起用户 ID',
+    feature VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '功能，EXPAND 扩图，MATTING 抠图，INPAINT 局部消除',
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '状态，PENDING 排队，RUNNING 处理中，SUCCEEDED 成功，FAILED 失败，CANCELED 已取消',
+    provider VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '模型厂商，DASHSCOPE 百炼万相，COS_CI 数据万象',
+    input_object_key VARCHAR(512) NOT NULL COMMENT '输入图临时对象键',
+    mask_object_key VARCHAR(512) DEFAULT NULL COMMENT '涂抹图临时对象键，仅局部消除使用',
+    result_object_key VARCHAR(512) DEFAULT NULL COMMENT '结果图临时对象键',
+    prompt VARCHAR(800) DEFAULT NULL COMMENT '提示词或参数摘要',
+    points_cost INT NOT NULL DEFAULT 0 COMMENT '预扣点数，失败或取消不计入月度用量',
+    provider_task_id VARCHAR(128) DEFAULT NULL COMMENT '厂商异步任务 ID',
+    error_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT '失败错误码',
+    error_message VARCHAR(512) DEFAULT NULL COMMENT '失败原因',
+    started_at DATETIME DEFAULT NULL COMMENT '开始处理时间，秒精度',
+    finished_at DATETIME DEFAULT NULL COMMENT '结束时间，秒精度',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，秒精度',
+    edit_time DATETIME DEFAULT (created_at) COMMENT '最近一次编辑时间，初始为创建时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (id),
+    KEY idx_ai_edit_task_user (user_id, created_at),
+    KEY idx_ai_edit_task_status (status, created_at),
+    CONSTRAINT chk_ai_edit_feature CHECK (feature IN ('EXPAND', 'MATTING', 'INPAINT')),
+    CONSTRAINT chk_ai_edit_status CHECK (status IN ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED')),
+    CONSTRAINT chk_ai_edit_points CHECK (points_cost >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI 改图任务';

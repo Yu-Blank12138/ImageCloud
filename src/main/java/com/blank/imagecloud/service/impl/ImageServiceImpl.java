@@ -2,15 +2,19 @@ package com.blank.imagecloud.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
+import cn.hutool.crypto.digest.DigestUtil;
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.blank.imagecloud.common.ThrowUtils;
 import com.blank.imagecloud.constant.ImageConstant;
+import com.blank.imagecloud.constant.SpaceConstant;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.SpaceImageQueryRequest;
 import com.blank.imagecloud.models.entity.UserAccount;
 import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
@@ -27,6 +31,7 @@ import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
+import com.blank.imagecloud.models.dto.other.ImageColorRow;
 import com.blank.imagecloud.models.dto.other.ImageImportItem;
 import com.blank.imagecloud.models.dto.other.ImageSearchHits;
 import com.blank.imagecloud.models.dto.other.ViewCountDelta;
@@ -34,12 +39,16 @@ import com.blank.imagecloud.models.dto.image.ImageUploadMetaRequest;
 import com.blank.imagecloud.models.dto.image.UploaderThumbnailRow;
 import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
 import com.blank.imagecloud.models.entity.Image;
+import com.blank.imagecloud.models.entity.Space;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploadVo;
+import com.blank.imagecloud.service.FavoriteService;
 import com.blank.imagecloud.service.ImageSearchService;
 import com.blank.imagecloud.service.ImageService;
+import com.blank.imagecloud.service.SpaceService;
 import com.blank.imagecloud.utils.CosUtil;
+import com.blank.imagecloud.utils.ImageColorUtil;
 import com.blank.imagecloud.utils.ImageNameUtil;
 import com.blank.imagecloud.utils.TextUtils;
 import com.blank.imagecloud.utils.manager.CosManager;
@@ -52,6 +61,8 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -61,6 +72,7 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -114,20 +126,28 @@ public class ImageServiceImpl implements ImageService {
     private final ImageUploadSignature imageUploadSignature;
     private final UserService userService;
     private final ImageSearchService imageSearchService;
+    private final FavoriteService favoriteService;
+    private final SpaceService spaceService;
+    private final PlatformTransactionManager transactionManager;
     private final StringRedisTemplate redisTemplate;
     /** 按管理员暂存的审核队列打散种子，仅用于翻页时保持顺序稳定。 */
     private final Map<Long, Long> shuffleSeeds = new ConcurrentHashMap<>();
 
     /**
      * 独立上传文件，返回原图、压缩图访问地址及图片属性。
+     * 指定空间时先校验写入权限与剩余容量，容量不足直接拒绝，避免产生无用的存储对象。
      *
      * @param operatorId 已通过账号鉴权的上传者 ID
      * @param file 待上传的图片文件
+     * @param spaceId 目标空间 ID，为空表示公共图库
      * @return 原图、压缩图访问地址及数据万象识别的图片属性
      */
     @Override
-    public ImageUploadResultVo uploadImage(Long operatorId, MultipartFile file) {
+    public ImageUploadResultVo uploadImage(Long operatorId, MultipartFile file, Long spaceId) {
         ThrowUtils.throwIf(operatorId == null || operatorId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
+        if (spaceId != null) {
+            spaceService.assertWritableCapacity(operatorId, spaceId);
+        }
         ImageUploadVo uploaded = cosManager.uploadImage(file, ImageConstant.DEFAULT_STORAGE_PREFIX);
         ImageUploadResultVo response = new ImageUploadResultVo();
         response.setImageUrl(cosUtil.getObjectUrl(uploaded.getOriginalObjectKey()));
@@ -235,24 +255,67 @@ public class ImageServiceImpl implements ImageService {
                 .setIgnoreProperties("tags", "imageUrl", "imageMeta", "signature"));
         ImageNameUtil.validate(image.getName());
         BeanUtil.copyProperties(uploaded, image);
+        // 主色调由数据万象随上传属性返回，仅用于空间颜色筛选；缺失时保持为空，由回填任务补齐。
+        image.setMainColor(ImageColorUtil.parseAve(request.getImageMeta().getAve()));
         image.setTags(normalizeTags(request.getTags()));
         // 手动上传未选择分类时统一写入「其它」，保证分类数组始终非空。
         image.setCategories(normalizeCategories(request.getCategories()));
         image.setUploaderId(operatorId);
         image.setVipOnly(request.getVipOnly() == null ? ImageConstant.VIP_ONLY_DISABLED : request.getVipOnly());
         image.setViewCount(0);
-        Image audit = buildAuditSnapshot(operatorId, adminOperation);
-        image.setAuditStatus(audit.getAuditStatus());
-        image.setAuditMessage(audit.getAuditMessage());
-        image.setAuditorId(audit.getAuditorId());
-        image.setAuditTime(audit.getAuditTime());
-        // 上传与审核字段按入口生成，单条插入使用自动提交，初始审计时间由数据库维护。
-        ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
-        log.info("User created image: operatorId={}, imageId={}, auditStatus={}", operatorId, image.getId(), image.getAuditStatus());
-        // 仅审核通过的图片进入检索索引；用户新增为待审核状态，无需投递无意义的删除消息。
+        // 管理员创建的图片固定进入公共图库，不归属任何空间。
         if (adminOperation) {
+            image.setSpaceId(null);
+            applyAudit(image, buildAuditSnapshot(operatorId, true));
+            ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
+            log.info("Admin created image: operatorId={}, imageId={}", operatorId, image.getId());
             imageSearchService.publishIndexSync(image.getId());
+            return;
         }
+        // 未指定空间时进入公共图库，保持待审核流程。
+        if (request.getSpaceId() == null) {
+            applyAudit(image, buildAuditSnapshot(operatorId, false));
+            ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
+            log.info("User created public image: operatorId={}, imageId={}", operatorId, image.getId());
+            return;
+        }
+        // 空间内图片：校验写入权限与容量，免审核直接通过，不进入公共图库索引。
+        Space space = spaceService.requireWritableSpace(operatorId, request.getSpaceId());
+        image.setSpaceId(space.getId());
+        applySpaceAudit(image);
+        long bytes = image.getFileSize() == null ? 0L : image.getFileSize();
+        // 容量扣减与图片插入必须同时成功，避免插入失败后空间容量被永久占用。
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            spaceService.consumeCapacity(space.getId(), bytes);
+            ThrowUtils.throwIf(imageMapper.insert(image) != 1, ErrorCode.INTERNAL_ERROR);
+        });
+        log.info("User created space image: operatorId={}, imageId={}, spaceId={}",
+                operatorId, image.getId(), space.getId());
+    }
+
+    /**
+     * 将审核快照字段逐项写入待保存的图片。
+     *
+     * @param image 待保存的图片
+     * @param snapshot 审核字段快照
+     */
+    private void applyAudit(Image image, Image snapshot) {
+        image.setAuditStatus(snapshot.getAuditStatus());
+        image.setAuditMessage(snapshot.getAuditMessage());
+        image.setAuditorId(snapshot.getAuditorId());
+        image.setAuditTime(snapshot.getAuditTime());
+    }
+
+    /**
+     * 空间内图片免审核直接通过，审核人与审核时间留空，避免被误认为管理员审核结果。
+     *
+     * @param image 待保存的图片
+     */
+    private void applySpaceAudit(Image image) {
+        image.setAuditStatus(ImageConstant.AUDIT_STATUS_APPROVED);
+        image.setAuditMessage(SpaceConstant.AUDIT_MESSAGE_SPACE_AUTO_APPROVED);
+        image.setAuditorId(null);
+        image.setAuditTime(null);
     }
 
     /**
@@ -288,9 +351,20 @@ public class ImageServiceImpl implements ImageService {
     public void deleteByAdmin(Long operatorId, Long id) {
         ThrowUtils.throwIf(operatorId == null || operatorId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
-        // 逻辑删除沿用全局配置，单条更新使用自动提交。
-        int deleted = imageMapper.deleteById(id);
-        ThrowUtils.throwIf(deleted == 0, ErrorCode.RESOURCE_NOT_FOUND);
+        Image existing = imageMapper.selectById(id);
+        ThrowUtils.throwIf(existing == null, ErrorCode.RESOURCE_NOT_FOUND);
+        if (existing.getSpaceId() != null) {
+            // 空间图片删除后需要同步释放容量，逻辑删除与容量扣减必须在同一事务内完成。
+            long bytes = existing.getFileSize() == null ? 0L : existing.getFileSize();
+            Long spaceId = existing.getSpaceId();
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                ThrowUtils.throwIf(imageMapper.deleteById(id) == 0, ErrorCode.RESOURCE_NOT_FOUND);
+                spaceService.releaseCapacity(spaceId, bytes);
+            });
+        } else {
+            // 公共图片逻辑删除沿用全局配置，单条更新使用自动提交。
+            ThrowUtils.throwIf(imageMapper.deleteById(id) == 0, ErrorCode.RESOURCE_NOT_FOUND);
+        }
         log.info("Admin deleted image: operatorId={}, imageId={}", operatorId, id);
         imageSearchService.publishIndexSync(id);
     }
@@ -321,9 +395,9 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         validateCreatedAtRange(request.getCreatedAtStart(), request.getCreatedAtEnd());
         // name 为字面包含匹配，显式转义下划线；分类按 JSON 数组元素精确匹配。
+        // 未指定空间时默认只查询公共图库图片，指定空间时按该空间查询，空间图片不会混入审核队列。
         var query = Wrappers.<Image>lambdaQuery()
                 .eq(request.getId() != null, Image::getId, request.getId())
-                .eq(request.getSpaceId() != null, Image::getSpaceId, request.getSpaceId())
                 .eq(request.getUploaderId() != null, Image::getUploaderId, request.getUploaderId())
                 .eq(request.getAuditStatus() != null, Image::getAuditStatus, request.getAuditStatus())
                 .eq(request.getVipOnly() != null, Image::getVipOnly, request.getVipOnly())
@@ -335,6 +409,11 @@ public class ImageServiceImpl implements ImageService {
                         request.getCreatedAtStart())
                 .le(request.getCreatedAtEnd() != null, Image::getCreatedAt,
                         request.getCreatedAtEnd());
+        if (request.getSpaceId() != null) {
+            query.eq(Image::getSpaceId, request.getSpaceId());
+        } else {
+            query.isNull(Image::getSpaceId);
+        }
         if (Boolean.TRUE.equals(request.getShuffle())) {
             // 打散种子完全由服务端生成并暂存：刷新时换种子重新排队，其余请求复用同一颗，避免翻页重复或漏图。
             long seed = resolveShuffleSeed(viewerId, request.getReshuffle());
@@ -375,11 +454,145 @@ public class ImageServiceImpl implements ImageService {
     @Override
     public ImagePageVo pageImages(Long viewerId, ImageQueryRequest request) {
         validatePublicGalleryAccess(viewerId, request);
-        Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()),
-                buildPublicImageQuery(request).orderByDesc(Image::getId));
+        // 精选（不指定分类）按全局随机种子排序：种子每 30 分钟轮换，窗口内所有用户与翻页共享同一顺序。
+        boolean featured = request.getCategory() == null;
+        Long featuredSeed = featured ? resolveFeaturedShuffleSeed() : null;
+        // 精选与分类的排序都可复现，因此统一允许缓存；其余筛选与深分页仍直接查询数据库。
+        boolean cacheable = isGalleryPageCacheable(request);
+        if (cacheable) {
+            ImagePageVo cached = readGalleryPageCache(request, featuredSeed);
+            if (cached != null) {
+                log.debug("Gallery page cache hit: category={}, sortBy={}, page={}",
+                        request.getCategory(), request.getSortBy(), request.getPage());
+                // 收藏态因人而异，缓存只保存公共字段，命中后仍需按当前用户回填。
+                fillFavorited(viewerId, cached.getRecords());
+                return cached;
+            }
+        }
+        var query = buildPublicImageQuery(request);
+        if (featured) {
+            query.last("ORDER BY RAND(" + featuredSeed + ")");
+        } else if (ImageConstant.GALLERY_SORT_HOTTEST.equals(request.getSortBy())) {
+            // 最热按浏览量倒序，浏览量相同时按 ID 倒序，保证同一排序下分页稳定。
+            query.orderByDesc(Image::getViewCount).orderByDesc(Image::getId);
+        } else {
+            query.orderByDesc(Image::getId);
+        }
+        Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()), query);
         // 列表只下发卡片渲染字段，说明、标签与原图地址统一由详情接口按权益返回。
         List<ImageVo> records = result.getRecords().stream().map(this::toImageVo).toList();
-        return new ImagePageVo(records, result.getTotal(), request.getPage(), request.getPageSize());
+        ImagePageVo vo = new ImagePageVo(records, result.getTotal(), request.getPage(), request.getPageSize());
+        if (cacheable) {
+            writeGalleryPageCache(request, vo, featuredSeed);
+        }
+        // 收藏态因人而异，必须在共享缓存读写之后按当前用户回填，避免串号或污染缓存。
+        fillFavorited(viewerId, records);
+        return vo;
+    }
+
+    /**
+     * 读取精选随机种子：Redis 中全局保存一颗种子，首次访问或过期后生成新种子并写入 30 分钟有效期，
+     * 同一窗口内所有用户与翻页复用同一颗种子，既保证精选顺序一致，也让精选页可以进入分页缓存。
+     *
+     * @return 可直接用于 RAND 排序的非负种子
+     */
+    private long resolveFeaturedShuffleSeed() {
+        try {
+            String stored = redisTemplate.opsForValue().get(ImageConstant.FEATURED_SEED_KEY);
+            if (stored != null) {
+                return Long.parseLong(stored);
+            }
+            long seed = ThreadLocalRandom.current().nextLong(Integer.MAX_VALUE);
+            Boolean created = redisTemplate.opsForValue().setIfAbsent(
+                    ImageConstant.FEATURED_SEED_KEY, String.valueOf(seed), ImageConstant.FEATURED_SEED_TTL);
+            if (Boolean.FALSE.equals(created)) {
+                // 并发首访时其他实例已写入种子，读取已生效的那一颗，避免同一窗口内出现两种顺序。
+                String current = redisTemplate.opsForValue().get(ImageConstant.FEATURED_SEED_KEY);
+                if (current != null) {
+                    return Long.parseLong(current);
+                }
+            }
+            return seed;
+        } catch (Exception e) {
+            // 种子属于排序辅助数据，Redis 异常时退回临时随机，翻页顺序可能不稳定但接口仍可用。
+            log.warn("Failed to resolve featured shuffle seed", e);
+            return ThreadLocalRandom.current().nextLong(Integer.MAX_VALUE);
+        }
+    }
+
+    /**
+     * 判断公共图库分页请求是否进入缓存：只缓存前几页，且条件仅为分类、排序、页码与页大小；
+     * 带名称、标签、格式、VIP 限制或创建时间范围的查询不缓存，避免缓存键数量膨胀。
+     *
+     * @param request 公共图库查询条件
+     * @return 满足缓存范围时为 true
+     */
+    private boolean isGalleryPageCacheable(ImageQueryRequest request) {
+        // 精选与分类使用的排序都可复现（精选为 30 分钟全局种子），因此不再按分类是否为空排除缓存。
+        if (request.getPage() == null || request.getPage() > ImageConstant.GALLERY_PAGE_CACHE_MAX_PAGE) {
+            return false;
+        }
+        if (request.getName() != null || request.getFormat() != null
+                || request.getVipOnly() != null || request.getCreatedAtStart() != null
+                || request.getCreatedAtEnd() != null) {
+            return false;
+        }
+        return request.getTags() == null || request.getTags().isEmpty();
+    }
+
+    /**
+     * 读取公共图库分页缓存。
+     *
+     * @param request 公共图库查询条件
+     * @param featuredSeed 精选随机种子，非精选时为 null
+     * @return 缓存的分页结果；未命中或读取异常时返回 null，由调用方查询数据库
+     */
+    private ImagePageVo readGalleryPageCache(ImageQueryRequest request, Long featuredSeed) {
+        try {
+            String json = redisTemplate.opsForValue().get(buildGalleryPageCacheKey(request, featuredSeed));
+            return json == null ? null : JSONUtil.toBean(json, ImagePageVo.class);
+        } catch (Exception e) {
+            // 缓存属于加速手段，读写失败只降级为查询数据库，不影响接口可用性。
+            log.warn("Failed to read gallery page cache: category={}, sortBy={}, page={}",
+                    request.getCategory(), request.getSortBy(), request.getPage(), e);
+            return null;
+        }
+    }
+
+    /**
+     * 写入公共图库分页缓存：正常结果缓存 5 分钟并附加随机抖动，空结果只缓存 10 秒。
+     *
+     * @param request 公共图库查询条件
+     * @param vo 待缓存的分页结果
+     * @param featuredSeed 精选随机种子，非精选时为 null
+     */
+    private void writeGalleryPageCache(ImageQueryRequest request, ImagePageVo vo, Long featuredSeed) {
+        try {
+            Duration ttl = vo.getRecords().isEmpty()
+                    ? ImageConstant.GALLERY_PAGE_CACHE_EMPTY_TTL
+                    : ImageConstant.GALLERY_PAGE_CACHE_TTL.plusSeconds(ThreadLocalRandom.current().nextLong(10));
+            redisTemplate.opsForValue().set(buildGalleryPageCacheKey(request, featuredSeed), JSONUtil.toJsonStr(vo), ttl);
+        } catch (Exception e) {
+            log.warn("Failed to write gallery page cache: category={}, sortBy={}, page={}",
+                    request.getCategory(), request.getSortBy(), request.getPage(), e);
+        }
+    }
+
+    /**
+     * 生成公共图库分页缓存键：参数按固定顺序拼装后取 MD5，页码、页大小、排序与精选种子参与哈希，
+     * 因此每页对应一个独立键，精选换种子后会自动落到新键。
+     *
+     * @param request 公共图库查询条件
+     * @param featuredSeed 精选随机种子，非精选时为 null
+     * @return Redis 缓存键
+     */
+    private String buildGalleryPageCacheKey(ImageQueryRequest request, Long featuredSeed) {
+        String canonical = ImageConstant.GALLERY_PAGE_CACHE_VERSION + "|"
+                + (request.getCategory() == null ? "ALL" : request.getCategory()) + "|"
+                + request.getSortBy() + "|"
+                + request.getPageSize() + "|" + request.getPage() + "|"
+                + (featuredSeed == null ? "-" : featuredSeed);
+        return ImageConstant.GALLERY_PAGE_CACHE_KEY_PREFIX + DigestUtil.md5Hex(canonical);
     }
 
     /**
@@ -402,14 +615,39 @@ public class ImageServiceImpl implements ImageService {
             Page<Image> fallback = imageMapper.selectPage(
                     new Page<>(request.getPage(), request.getPageSize()), buildSearchFallbackQuery(request));
             List<ImageVo> records = fallback.getRecords().stream().map(this::toImageVo).toList();
+            fillFavorited(viewerId, records);
             return new ImagePageVo(records, fallback.getTotal(), request.getPage(), request.getPageSize());
         }
-        return new ImagePageVo(fillImageVos(hits.getIds()), hits.getTotal(),
-                request.getPage(), request.getPageSize());
+        List<ImageVo> records = fillImageVos(hits.getIds());
+        fillFavorited(viewerId, records);
+        return new ImagePageVo(records, hits.getTotal(), request.getPage(), request.getPageSize());
     }
 
     /**
-     * 校验公共图库查询的登录态、时间范围与暂未接入的空间筛选。
+     * 按当前登录用户批量回填本页卡片的收藏态，一次覆盖索引 IN 查询完成，未命中保持 false。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param records 本页卡片列表
+     */
+    private void fillFavorited(Long viewerId, List<ImageVo> records) {
+        if (records.isEmpty()) {
+            return;
+        }
+        Set<Long> favoritedIds = favoriteService.findFavoritedImageIds(viewerId,
+                records.stream().map(ImageVo::getId).toList());
+        if (favoritedIds.isEmpty()) {
+            return;
+        }
+        for (ImageVo record : records) {
+            if (favoritedIds.contains(record.getId())) {
+                record.setFavorited(true);
+            }
+        }
+    }
+
+    /**
+     * 校验公共图库查询的登录态与时间范围。
+     * 空间图片默认私有，公共图库查询固定只召回无所属空间的图片，因此不再接受空间名称筛选。
      *
      * @param viewerId 当前登录用户 ID
      * @param request 查询条件
@@ -420,10 +658,6 @@ public class ImageServiceImpl implements ImageService {
         UserAccount viewer = userService.findAccountForAuthentication(viewerId);
         ThrowUtils.throwIf(viewer == null || !UserConstant.STATUS_ACTIVE.equals(viewer.getStatus()),
                 ErrorCode.INVALID_ACCESS_TOKEN);
-        // TODO(space): 接入空间服务，按 spaceName 查询当前用户可访问的空间 ID 集合，并限定 image.space_id。
-        // 接入后替换以下临时分支，无匹配空间时返回空页；当前不能静默忽略空间筛选条件。
-        ThrowUtils.throwIf(request.getSpaceName() != null, ErrorCode.SERVICE_UNAVAILABLE,
-                "空间名称查询尚未接入空间服务");
     }
 
     /**
@@ -450,9 +684,10 @@ public class ImageServiceImpl implements ImageService {
             if (image == null) {
                 continue;
             }
-            // 索引同步存在延迟，回填时以数据库状态为准；公共图库不为上传者放行未通过审核的图片。
+            // 索引同步存在延迟，回填时以数据库状态为准；公共图库不为上传者放行未通过审核或空间私有的图片。
             boolean visible = image.getAuditStatus() != null
-                    && image.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
+                    && image.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED
+                    && image.getSpaceId() == null;
             if (!visible) {
                 continue;
             }
@@ -468,8 +703,9 @@ public class ImageServiceImpl implements ImageService {
      * @return 条件构造器，排序由调用方追加
      */
     private LambdaQueryWrapper<Image> buildPublicImageQuery(ImageQueryRequest request) {
-        // VIP 仅限制原图下载，列表对所有有效登录用户展示全部已审核图片；客户端筛选不能放宽审核范围。
+        // 空间图片默认私有，公共图库只召回无所属空间的图片；VIP 仅限制原图下载，不影响列表可见性。
         LambdaQueryWrapper<Image> query = Wrappers.<Image>lambdaQuery()
+                .isNull(Image::getSpaceId)
                 .eq(Image::getAuditStatus, ImageConstant.AUDIT_STATUS_APPROVED)
                 .eq(request.getVipOnly() != null, Image::getVipOnly, request.getVipOnly())
                 .apply(request.getCategory() != null, "JSON_CONTAINS(categories, JSON_QUOTE({0}))",
@@ -521,6 +757,10 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
         Image image = imageMapper.selectById(id);
+        // 空间图片仅空间所有者与成员可见，非成员统一按资源不存在处理，避免泄漏空间内容。
+        if (image != null && image.getSpaceId() != null) {
+            spaceService.requireVisibleSpace(viewerId, image.getSpaceId());
+        }
         boolean owner = image != null && Objects.equals(image.getUploaderId(), viewerId);
         // 未通过审核的图片只对上传者开放，避免通过 ID 探测待审核内容。
         boolean approved = image != null && image.getAuditStatus() != null
@@ -532,8 +772,8 @@ public class ImageServiceImpl implements ImageService {
         // 上传者本人始终可以下载自己的图片；其余用户下载 VIP 图片需要有效 VIP 权益或管理员身份。
         boolean vipLimited = image.getVipOnly() != null && image.getVipOnly() != ImageConstant.VIP_ONLY_DISABLED;
         boolean downloadable = owner || !vipLimited || hasVipAccess(viewer);
-        // 仅公共图库可见（已过审）图片计入浏览量，上传者查看自己的待审核图片不计数。
-        if (approved) {
+        // 仅公共图库可见（已过审）图片计入浏览量，空间私有图片与上传者查看待审核图片均不计数。
+        if (approved && image.getSpaceId() == null) {
             recordViewCount(id);
         }
         ImageDetailVo vo = new ImageDetailVo();
@@ -546,6 +786,12 @@ public class ImageServiceImpl implements ImageService {
                 : cosUtil.getPreviewUrl(image.getOriginalObjectKey(), ImageConstant.PREVIEW_MAX_WIDTH));
         vo.setOriginalUrl(downloadable ? cosUtil.getObjectUrl(image.getOriginalObjectKey()) : null);
         vo.setDownloadable(downloadable);
+        // 空间图片返回归属与当前用户的可写标记，供详情页决定是否展示编辑、删除入口。
+        if (image.getSpaceId() != null) {
+            vo.setSpaceId(image.getSpaceId());
+            vo.setEditable(UserConstant.ROLE_ADMIN.equals(viewer.getPlatformRole())
+                    || spaceService.canWriteSpace(viewerId, image.getSpaceId()));
+        }
         if (image.getUploaderId() != null) {
             userService.findPublicAccountsByIds(List.of(image.getUploaderId())).stream().findFirst()
                     .ifPresent(uploader -> vo.setUploader(new ImageUploaderVo(uploader.getId(),
@@ -573,6 +819,11 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(pageSize <= 0 || pageSize > ImageConstant.RELATED_IMAGE_PAGE_SIZE_MAX,
                 ErrorCode.VALIDATION_FAILED, "相关图片数量不合法");
         Image source = imageMapper.selectById(id);
+        // 空间图片不进入公共检索索引，相关推荐直接返回空列表，仅校验当前用户可查看该空间。
+        if (source != null && source.getSpaceId() != null) {
+            spaceService.requireVisibleSpace(viewerId, source.getSpaceId());
+            return new RelatedImagePageVo(List.of(), page, pageSize, false);
+        }
         boolean owner = source != null && Objects.equals(source.getUploaderId(), viewerId);
         boolean approved = source != null && source.getAuditStatus() != null
                 && source.getAuditStatus() == ImageConstant.AUDIT_STATUS_APPROVED;
@@ -655,6 +906,79 @@ public class ImageServiceImpl implements ImageService {
     }
 
     /**
+     * 分页查询空间内图片，仅空间所有者与成员可查看，返回卡片渲染字段。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param request 目标空间与分页参数
+     * @return 空间内图片分页结果
+     */
+    @Override
+    public ImagePageVo pageSpaceImages(Long viewerId, SpaceImageQueryRequest request) {
+        ThrowUtils.throwIf(viewerId == null || viewerId <= 0, ErrorCode.INVALID_ACCESS_TOKEN);
+        ThrowUtils.throwIf(request == null || request.getSpaceId() == null, ErrorCode.VALIDATION_FAILED);
+        // 空间内图片默认私有，非成员按空间不存在处理，避免泄漏空间内容。
+        spaceService.requireVisibleSpace(viewerId, request.getSpaceId());
+        if (StringUtils.hasText(request.getColor())) {
+            return pageSpaceImagesByColor(request);
+        }
+        var query = Wrappers.<Image>lambdaQuery()
+                .eq(Image::getSpaceId, request.getSpaceId())
+                .eq(Image::getAuditStatus, ImageConstant.AUDIT_STATUS_APPROVED)
+                .orderByDesc(Image::getId);
+        Page<Image> result = imageMapper.selectPage(new Page<>(request.getPage(), request.getPageSize()), query);
+        List<ImageVo> records = result.getRecords().stream().map(this::toImageVo).toList();
+        return new ImagePageVo(records, result.getTotal(), request.getPage(), request.getPageSize());
+    }
+
+    /**
+     * 按数据万象主色调筛选空间图片。
+     *
+     * <p>先按空间条件加载已建立颜色索引的候选图片，再在内存中按色相圆环距离过滤与排序，
+     * 最后按分页下标回表取完整图片信息，保证同一页内按颜色接近程度排列。</p>
+     *
+     * @param request 含目标空间、颜色与容差的分页请求
+     * @return 按色相接近程度排序的分页结果
+     */
+    private ImagePageVo pageSpaceImagesByColor(SpaceImageQueryRequest request) {
+        int queryColor = ImageColorUtil.parseHexColor(request.getColor());
+        double hueThreshold = request.getTolerance() * ImageConstant.COLOR_HUE_DEGREES_PER_TOLERANCE;
+        List<ImageColorRow> candidates = imageMapper.selectSpaceColorCandidates(
+                request.getSpaceId(), ImageConstant.SPACE_COLOR_CANDIDATE_LIMIT);
+        List<ColorMatch> matches = new ArrayList<>();
+        for (ImageColorRow candidate : candidates) {
+            Double distance = ImageColorUtil.matchDistance(candidate.getMainColor(), queryColor, hueThreshold);
+            if (distance != null) {
+                matches.add(new ColorMatch(candidate.getId(), distance));
+            }
+        }
+        // 颜色越接近越靠前，同距离按图片 ID 倒序，保证分页顺序稳定。
+        matches.sort(Comparator.comparingDouble(ColorMatch::distance)
+                .thenComparing(ColorMatch::id, Comparator.reverseOrder()));
+        int total = matches.size();
+        int page = request.getPage();
+        int pageSize = request.getPageSize();
+        int from = (page - 1) * pageSize;
+        if (from >= total) {
+            return new ImagePageVo(List.of(), total, page, pageSize);
+        }
+        List<Long> ids = matches.subList(from, Math.min(from + pageSize, total)).stream()
+                .map(ColorMatch::id)
+                .toList();
+        Map<Long, Image> images = imageMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(Image::getId, image -> image));
+        List<ImageVo> records = ids.stream()
+                .map(images::get)
+                .filter(Objects::nonNull)
+                .map(this::toImageVo)
+                .toList();
+        return new ImagePageVo(records, total, page, pageSize);
+    }
+
+    /** 颜色筛选命中的图片 ID 与色相差，用于排序与分页切片。 */
+    private record ColorMatch(Long id, double distance) {
+    }
+
+    /**
      * 分页查询当前用户自己上传的图片，审核状态与审核信息仅对本人可见。
      *
      * @param ownerId 当前登录用户 ID，同时作为上传者筛选条件
@@ -667,6 +991,7 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(request == null, ErrorCode.VALIDATION_FAILED);
         var query = Wrappers.<Image>lambdaQuery()
                 .eq(Image::getUploaderId, ownerId)
+                .eq(request.getSpaceId() != null, Image::getSpaceId, request.getSpaceId())
                 .eq(request.getAuditStatus() != null, Image::getAuditStatus, request.getAuditStatus())
                 .apply(request.getCategory() != null, "JSON_CONTAINS(categories, JSON_QUOTE({0}))",
                         request.getCategory())
@@ -704,10 +1029,14 @@ public class ImageServiceImpl implements ImageService {
         // 空字符串清空说明、空数组清空标签或分类，均属于有效更新；目标 ID 不计入可更新字段。
         ThrowUtils.throwIf(BeanUtil.isEmpty(request, "id") && request.getCategories() == null,
                 ErrorCode.VALIDATION_FAILED, "至少提交一个可更新字段");
+        Image existing = imageMapper.selectById(id);
+        ThrowUtils.throwIf(existing == null, ErrorCode.RESOURCE_NOT_FOUND);
         Image update = new Image();
         update.setId(id);
         BeanUtil.copyProperties(request, update,
                 CopyOptions.create().ignoreNullValue().setIgnoreProperties("tags", "imageUrl", "imageMeta"));
+        // 图片归属空间只在上传创建时确定，编辑接口不允许迁移归属，避免绕过空间权限与容量校验。
+        update.setSpaceId(null);
         // 仅校验本次提交的名称，未提交时保持数据库原值。
         if (request.getName() != null) {
             ImageNameUtil.validate(request.getName());
@@ -718,24 +1047,41 @@ public class ImageServiceImpl implements ImageService {
         if (request.getCategories() != null) {
             update.setCategories(normalizeCategories(request.getCategories()));
         }
-        if (request.getImageUrl() != null) {
+        boolean replaced = request.getImageUrl() != null;
+        if (replaced) {
             ThrowUtils.throwIf(!StringUtils.hasText(request.getImageUrl()), ErrorCode.VALIDATION_FAILED);
             BeanUtil.copyProperties(resolveUploadedImage(request.getImageUrl(), request.getImageMeta()), update);
         } else {
             ThrowUtils.throwIf(request.getImageMeta() != null, ErrorCode.VALIDATION_FAILED,
                     "提交图片属性时必须同时提交图片 URL");
         }
+        // 替换原图后主色调随之变化，未携带时清空旧值，避免颜色筛选命中已更换的图片。
+        Integer mainColor = replaced && request.getImageMeta() != null
+                ? ImageColorUtil.parseAve(request.getImageMeta().getAve()) : null;
         // 管理员修改后自动通过并记录审核信息；同一条 SQL 保存数据并用数据库当前本地时间刷新编辑时间。
         Image audit = buildAuditSnapshot(operatorId, true);
-        ThrowUtils.throwIf(imageMapper.update(update, Wrappers.<Image>lambdaUpdate()
-                        .eq(Image::getId, id)
-                        .setSql("edit_time = CURRENT_TIMESTAMP(3)")
-                        .set(Image::getAuditStatus, audit.getAuditStatus())
-                        .set(Image::getAuditMessage, audit.getAuditMessage())
-                        .set(Image::getAuditorId, audit.getAuditorId())
-                        .set(Image::getAuditTime, audit.getAuditTime())) != 1,
-                ErrorCode.RESOURCE_NOT_FOUND);
-        // 管理员编辑后自动通过审核，写库成功后同步索引。
+        var updateWrapper = Wrappers.<Image>lambdaUpdate()
+                .eq(Image::getId, id)
+                .setSql("edit_time = CURRENT_TIMESTAMP(3)")
+                .set(replaced, Image::getMainColor, mainColor)
+                .set(Image::getAuditStatus, audit.getAuditStatus())
+                .set(Image::getAuditMessage, audit.getAuditMessage())
+                .set(Image::getAuditorId, audit.getAuditorId())
+                .set(Image::getAuditTime, audit.getAuditTime());
+        if (existing.getSpaceId() != null && replaced) {
+            // 空间图片替换原图时按大小差额调整空间容量，与图片更新保持同一事务。
+            Long spaceId = existing.getSpaceId();
+            long oldBytes = existing.getFileSize() == null ? 0L : existing.getFileSize();
+            long newBytes = update.getFileSize() == null ? 0L : update.getFileSize();
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                spaceService.adjustCapacityForReplace(spaceId, oldBytes, newBytes);
+                ThrowUtils.throwIf(imageMapper.update(update, updateWrapper) != 1, ErrorCode.RESOURCE_NOT_FOUND);
+            });
+        } else {
+            ThrowUtils.throwIf(imageMapper.update(update, updateWrapper) != 1, ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        log.info("Admin updated image: operatorId={}, imageId={}", operatorId, id);
+        // 管理员编辑后自动通过审核，写库成功后同步索引；空间图片由消费端回查后自动移出索引。
         imageSearchService.publishIndexSync(id);
     }
 
@@ -755,8 +1101,14 @@ public class ImageServiceImpl implements ImageService {
                 ErrorCode.VALIDATION_FAILED, "至少提交一个可更新字段");
         Image existing = imageMapper.selectById(id);
         ThrowUtils.throwIf(existing == null, ErrorCode.RESOURCE_NOT_FOUND);
-        ThrowUtils.throwIf(!operatorId.equals(existing.getUploaderId()), ErrorCode.ACCESS_DENIED,
-                "只能修改自己上传的图片");
+        boolean spaceImage = existing.getSpaceId() != null;
+        if (spaceImage) {
+            // 空间图片由所有者与编辑者共同管理，不再限制必须是上传者本人。
+            spaceService.requireWritableSpace(operatorId, existing.getSpaceId());
+        } else {
+            ThrowUtils.throwIf(!operatorId.equals(existing.getUploaderId()), ErrorCode.ACCESS_DENIED,
+                    "只能修改自己上传的图片");
+        }
         Image update = new Image();
         update.setId(id);
         BeanUtil.copyProperties(request, update, CopyOptions.create().ignoreNullValue()
@@ -771,7 +1123,8 @@ public class ImageServiceImpl implements ImageService {
         if (request.getCategories() != null) {
             update.setCategories(normalizeCategories(request.getCategories()));
         }
-        if (request.getImageUrl() != null) {
+        boolean replaced = request.getImageUrl() != null;
+        if (replaced) {
             ThrowUtils.throwIf(!StringUtils.hasText(request.getImageUrl()), ErrorCode.VALIDATION_FAILED);
             // 用户替换图片必须携带上传签名，只有管理员入口信任直传的 URL。
             ThrowUtils.throwIf(!StringUtils.hasText(request.getSignature()), ErrorCode.VALIDATION_FAILED,
@@ -783,12 +1136,39 @@ public class ImageServiceImpl implements ImageService {
             ThrowUtils.throwIf(request.getImageMeta() != null || StringUtils.hasText(request.getSignature()),
                     ErrorCode.VALIDATION_FAILED, "提交图片属性或上传签名时必须同时提交图片 URL");
         }
-        // 用户编辑后重新进入待审核，审核信息、审核人和审核时间显式置空；更新条件同时校验图片归属。
+        // 替换原图后主色调随之变化，未携带时清空旧值，避免颜色筛选命中已更换的图片。
+        Integer mainColor = replaced && request.getImageMeta() != null
+                ? ImageColorUtil.parseAve(request.getImageMeta().getAve()) : null;
+        // 空间内图片保持免审核状态，编辑后仍只在空间内可见，不进入公共审核队列。
+        if (spaceImage) {
+            Long spaceId = existing.getSpaceId();
+            long oldBytes = existing.getFileSize() == null ? 0L : existing.getFileSize();
+            long newBytes = replaced ? (update.getFileSize() == null ? 0L : update.getFileSize()) : oldBytes;
+            var updateWrapper = Wrappers.<Image>lambdaUpdate()
+                    .eq(Image::getId, id)
+                    .setSql("edit_time = CURRENT_TIMESTAMP(3)")
+                    .set(replaced, Image::getMainColor, mainColor);
+            if (replaced) {
+                // 替换原图时按大小差额调整空间容量，与图片更新保持同一事务。
+                new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                    spaceService.adjustCapacityForReplace(spaceId, oldBytes, newBytes);
+                    ThrowUtils.throwIf(imageMapper.update(update, updateWrapper) != 1,
+                            ErrorCode.RESOURCE_NOT_FOUND);
+                });
+            } else {
+                ThrowUtils.throwIf(imageMapper.update(update, updateWrapper) != 1, ErrorCode.RESOURCE_NOT_FOUND);
+            }
+            log.info("User updated space image: operatorId={}, imageId={}, spaceId={}",
+                    operatorId, id, spaceId);
+            return;
+        }
+        // 公共图片编辑后重新进入待审核，审核信息、审核人和审核时间显式置空；更新条件同时校验图片归属。
         Image audit = buildAuditSnapshot(operatorId, false);
         int updated = imageMapper.update(update, Wrappers.<Image>lambdaUpdate()
                 .eq(Image::getId, id)
                 .eq(Image::getUploaderId, operatorId)
                 .setSql("edit_time = CURRENT_TIMESTAMP(3)")
+                .set(replaced, Image::getMainColor, mainColor)
                 .set(Image::getAuditStatus, audit.getAuditStatus())
                 .set(Image::getAuditMessage, audit.getAuditMessage())
                 .set(Image::getAuditorId, audit.getAuditorId())
@@ -811,6 +1191,19 @@ public class ImageServiceImpl implements ImageService {
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
         Image existing = imageMapper.selectById(id);
         ThrowUtils.throwIf(existing == null, ErrorCode.RESOURCE_NOT_FOUND);
+        if (existing.getSpaceId() != null) {
+            // 空间图片由所有者与编辑者共同管理，删除后需在同一事务内释放空间容量。
+            spaceService.requireWritableSpace(operatorId, existing.getSpaceId());
+            Long spaceId = existing.getSpaceId();
+            long bytes = existing.getFileSize() == null ? 0L : existing.getFileSize();
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                ThrowUtils.throwIf(imageMapper.deleteById(id) == 0, ErrorCode.RESOURCE_NOT_FOUND);
+                spaceService.releaseCapacity(spaceId, bytes);
+            });
+            log.info("User deleted space image: operatorId={}, imageId={}, spaceId={}", operatorId, id, spaceId);
+            imageSearchService.publishIndexSync(id);
+            return;
+        }
         ThrowUtils.throwIf(!operatorId.equals(existing.getUploaderId()), ErrorCode.ACCESS_DENIED,
                 "只能删除自己上传的图片");
         // 逻辑删除沿用全局配置，单条更新使用自动提交。

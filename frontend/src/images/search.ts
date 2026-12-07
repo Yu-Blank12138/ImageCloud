@@ -16,6 +16,8 @@ export interface GalleryImage {
   width: number
   height: number
   vipOnly: number
+  /** 当前登录用户是否已收藏该图片，服务端随列表回填 */
+  favorited: boolean
 }
 
 /** 公共图片详情，无下载权益时 originalUrl 为空，只能使用 previewUrl 展示。 */
@@ -36,6 +38,10 @@ export interface ImageDetail {
   vipOnly: number
   viewCount: number
   createdAt: string
+  /** 所属空间 ID，公共图库图片为 null。 */
+  spaceId: string | null
+  /** 当前用户是否可编辑或删除该图片，仅空间图片可能为 true。 */
+  editable: boolean
 }
 
 /** 图库卡片快照上限，避免长时间浏览后快照无限增长。 */
@@ -92,12 +98,12 @@ export function consumeDeletedGalleryImages(): Set<string> {
 
 export interface GalleryPage { records: GalleryImage[]; total: number; page: number; pageSize: number }
 export interface GalleryFilters {
-  spaceName?: string
   name?: string
   category?: string
   format?: string
   tags?: string[]
   vipOnly?: number
+  sortBy?: 'latest' | 'hottest'
   createdAtStart?: string
   createdAtEnd?: string
 }
@@ -109,7 +115,7 @@ export interface GalleryFilters {
  * @returns 投影后的卡片列表
  */
 function projectGalleryRecords(records: GalleryImage[]): GalleryImage[] {
-  return records.map(({ id, name, categories, thumbnailUrl, width, height, vipOnly }) => ({
+  return records.map(({ id, name, categories, thumbnailUrl, width, height, vipOnly, favorited }) => ({
     id,
     name,
     categories: Array.isArray(categories) ? categories : [],
@@ -117,6 +123,7 @@ function projectGalleryRecords(records: GalleryImage[]): GalleryImage[] {
     width: width ?? 0,
     height: height ?? 0,
     vipOnly: vipOnly ?? 0,
+    favorited: favorited === true,
   }))
 }
 
@@ -126,12 +133,10 @@ export async function searchImages(filters: GalleryFilters, page: number, pageSi
   const headers = new Headers(options.headers)
   headers.set('Content-Type', 'application/json')
   // 请求独立投影白名单，避免旧筛选对象残留的图片 ID、上传者 ID 或管理字段进入搜索。
-  const { spaceName: rawSpaceName, name, category, format, tags, vipOnly, createdAtStart, createdAtEnd } = filters
-  const spaceName = rawSpaceName?.trim() || undefined
-  // 服务端固定审核范围，VIP 只影响下载权益，不再限制列表可见性。
-  // 不覆盖搜索的 5030 文案，以便展示空间服务尚未接入等具体原因。
+  const { name, category, format, tags, vipOnly, sortBy, createdAtStart, createdAtEnd } = filters
+  // 服务端固定审核范围，VIP 只影响下载权益，不再限制列表可见性；空间图片默认私有，不参与公共图库查询。
   const data = requireData(await requestJson<GalleryPage>('/api/images/search', {
-    ...options, headers, method: 'POST', body: JSON.stringify({ spaceName, name, category, format, tags, vipOnly, createdAtStart, createdAtEnd, page, pageSize }),
+    ...options, headers, method: 'POST', body: JSON.stringify({ name, category, format, tags, vipOnly, sortBy, createdAtStart, createdAtEnd, page, pageSize }),
   }, { 4000: '查询格式有误，请检查后重试。', 4001: '查询条件无效，请检查后重试。', 4030: '当前账号无权访问图库。' }))
   return { records: projectGalleryRecords(data.records), total: data.total, page: data.page, pageSize: data.pageSize }
 }
@@ -140,23 +145,26 @@ export async function searchImages(filters: GalleryFilters, page: number, pageSi
  * 按关键词搜索公共图库，服务端在标签、分类、名称与说明间按相关度召回。
  *
  * @param keyword 搜索关键词，最多 64 字符
- * @param category 当前分类页签，空字符串表示不筛选
+ * @param filters 附加筛选条件，未设置的字段不参与筛选
+ * @param sort 排序方式，relevance 综合相关度，latest 最新优先
  * @param page 页码，从 1 开始
  * @param pageSize 每页条数，取值范围为 1 到 100
  * @param token 当前访问令牌
  * @param signal 取消上一次请求时使用
- * @returns 按相关度排序的图片分页结果
+ * @returns 按指定排序返回的图片分页结果
  */
 export async function searchGalleryImages(
-  keyword: string, category: string, page: number, pageSize: number, token: string, signal: AbortSignal,
+  keyword: string, filters: GalleryFilters, sort: 'relevance' | 'latest',
+  page: number, pageSize: number, token: string, signal: AbortSignal,
 ) {
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new Error('分页参数无效。')
   const options = bearerOptions(token, signal)
   const headers = new Headers(options.headers)
   headers.set('Content-Type', 'application/json')
+  const { name, category, format, tags, vipOnly, createdAtStart, createdAtEnd } = filters
   const data = requireData(await requestJson<GalleryPage>('/api/images/gallery/search', {
     ...options, headers, method: 'POST',
-    body: JSON.stringify({ keyword, category: category || undefined, sort: 'relevance', page, pageSize }),
+    body: JSON.stringify({ keyword, name, category, format, tags, vipOnly, createdAtStart, createdAtEnd, sort, page, pageSize }),
   }, { 4000: '搜索格式有误，请检查后重试。', 4001: '搜索关键词无效，请检查后重试。', 4030: '当前账号无权访问图库。' }))
   return { records: projectGalleryRecords(data.records), total: data.total, page: data.page, pageSize: data.pageSize }
 }

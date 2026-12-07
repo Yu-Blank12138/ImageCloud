@@ -8,9 +8,12 @@ import { ApiError } from '../api/http'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import { isInvalidSessionError } from '../auth/api'
 import { deleteImage, fetchImage, imageId, saveImage, type AdminImage, type ImageFields } from '../images/admin'
+import { deleteMyImage, updateMyImage } from '../images/mine'
 import { IMAGE_CATEGORIES, MAX_IMAGE_CATEGORIES } from '../images/categories'
 import { imageDraft, imagePayload } from '../images/form'
 import { fetchImageDetail, fetchRelatedImages, readGalleryImageSnapshot, rememberDeletedGalleryImage, type GalleryImage, type ImageDetail } from '../images/search'
+import { isFavorite, rememberFavoriteState, toggleFavorite } from '../images/favorites'
+import { useAutoDismiss } from '../utils/autoDismiss'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,6 +41,8 @@ let relatedObserver: IntersectionObserver | null = null
 // 管理员操作：详情页复用图片管理接口直接编辑或删除当前图片，仅管理员可见。
 const session = ref(getActiveSession())
 const isAdmin = computed(() => session.value?.user.platformRole === 'ADMIN')
+// 管理员可管理任意图片；空间所有者与编辑者只能管理所属空间图片。
+const canManageImage = computed(() => isAdmin.value || image.value?.editable === true)
 const adminImage = ref<AdminImage | null>(null)
 const draft = reactive(imageDraft())
 const adminBusy = ref('')
@@ -45,6 +50,14 @@ const adminError = ref('')
 const editDialog = ref<HTMLDialogElement | null>(null)
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 let adminRequest: AbortController | undefined
+
+// 收藏态：优先取本次会话共享的最新结果，其次复用进入详情前的图库卡片快照。
+const favoriteState = ref(false)
+const favoriteBusy = ref(false)
+const actionError = ref('')
+const notice = ref('')
+// 收藏成功提示展示 2 秒后自动消失。
+useAutoDismiss(notice)
 
 // 按原始宽高比撑出图片区域，避免预览图加载完成后页面高度跳动。
 const stageStyle = computed(() => {
@@ -68,10 +81,102 @@ const uploaderName = computed(() => {
 const authorInitial = computed(() => Array.from(uploaderName.value)[0]?.toUpperCase() ?? 'U')
 // 用图片 ID 尾号生成档案编号，作为详情页的版式装饰元素。
 const plateNumber = computed(() => (image.value?.id ? image.value.id.slice(-4).toUpperCase() : '—'))
-// 详情可能从公共图库或我的图库进入，返回入口随来源切换。
+// 详情可能从公共图库、我的图库、我的收藏或空间进入，返回入口与展示内容随来源切换。
 const fromMine = computed(() => route.query.from === 'workspace')
-const backTarget = computed(() => ({ name: fromMine.value ? 'workspace' : 'explore' }))
-const backLabel = computed(() => (fromMine.value ? '我的图库' : '公共图库'))
+const fromFavorites = computed(() => route.query.from === 'favorites')
+// 空间内查看图片时使用精简展示：不请求相关图片、不提供收藏入口，返回空间详情。
+const isSpace = computed(() => route.query.from === 'space')
+const spaceQueryId = computed(() => String(route.query.spaceId ?? ''))
+const spaceQueryName = computed(() => String(route.query.spaceName ?? ''))
+const backTarget = computed(() => (isSpace.value && spaceQueryId.value
+  ? { name: 'space-detail', params: { id: spaceQueryId.value } }
+  : (fromFavorites.value
+    ? { name: 'my-favorites' }
+    : { name: fromMine.value ? 'workspace' : 'explore' })))
+const backLabel = computed(() => (isSpace.value
+  ? (spaceQueryName.value || '空间详情')
+  : (fromFavorites.value ? '我的收藏' : (fromMine.value ? '我的图库' : '公共图库'))))
+
+// 分享仅对公共图库图片开放；空间图片依赖成员可见性，不生成分享链接。
+const shareDialog = ref<HTMLDialogElement | null>(null)
+const shareQrDataUrl = ref('')
+const shareBusy = ref(false)
+const shareNotice = ref('')
+const shareNoticeError = ref(false)
+useAutoDismiss(shareNotice)
+const canShare = computed(() => image.value != null && image.value.spaceId == null && !isSpace.value)
+// 分享链接始终指向当前站点的详情路由，兼容部署在子路径的情况。
+const shareUrl = computed(() => {
+  if (!image.value) return ''
+  return window.location.origin
+    + router.resolve({ name: 'image-detail', params: { id: image.value.id } }).href
+})
+// 分享文案带上名称与说明；二维码只编码链接，避免描述影响识别密度。
+const shareText = computed(() => {
+  if (!image.value) return ''
+  const description = (image.value.description ?? '').replace(/\s+/g, ' ').trim()
+  const title = description ? `${image.value.name} · ${description}` : image.value.name
+  return `${title}\n${shareUrl.value}`
+})
+
+/** 打开分享弹窗并按需生成二维码。 */
+async function openShare() {
+  if (!canShare.value) return
+  shareNotice.value = ''
+  shareDialog.value?.showModal()
+  if (shareQrDataUrl.value) return
+  shareBusy.value = true
+  try {
+    const QRCode = await import('qrcode')
+    shareQrDataUrl.value = await QRCode.toDataURL(shareUrl.value, {
+      width: 480,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    })
+  } catch {
+    shareNoticeError.value = true
+    shareNotice.value = '二维码生成失败，请重试。'
+  } finally {
+    shareBusy.value = false
+  }
+}
+
+/** 关闭分享弹窗。 */
+function closeShare() {
+  shareDialog.value?.close()
+}
+
+/** 通过临时链接触发二维码图片下载，避免直接使用超链接时继承链接的下划线样式。 */
+function downloadQr() {
+  if (!shareQrDataUrl.value || !image.value) return
+  const link = document.createElement('a')
+  link.href = shareQrDataUrl.value
+  link.download = `image-${image.value.id}-qrcode.png`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
+
+/** 复制分享文案，非安全上下文下回退到临时文本框。 */
+async function copyShareText() {
+  try {
+    await navigator.clipboard.writeText(shareText.value)
+    shareNoticeError.value = false
+    shareNotice.value = '分享文案已复制'
+    return
+  } catch {
+    const textarea = document.createElement('textarea')
+    textarea.value = shareText.value
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    shareNoticeError.value = !copied
+    shareNotice.value = copied ? '分享文案已复制' : '复制失败，请手动选择内容复制。'
+  }
+}
 
 /**
  * 按路由中的图片 ID 加载详情，切换图片或离开页面时取消上一次请求。
@@ -79,7 +184,7 @@ const backLabel = computed(() => (fromMine.value ? '我的图库' : '公共图�
 async function load() {
   const currentSession = getActiveSession()
   if (!currentSession) {
-    await router.replace({ name: 'login' })
+    await router.replace({ name: 'login', query: { redirect: route.fullPath } })
     return
   }
   session.value = currentSession
@@ -99,14 +204,19 @@ async function load() {
   snapshot.value = readGalleryImageSnapshot(String(route.params.id))
   try {
     image.value = await fetchImageDetail(String(route.params.id), currentSession.accessToken, controller.signal)
-    // 详情成功后挂上观察器，等区块接近视口再请求相关图片。
-    await nextTick()
-    setupRelatedObserver()
+    // 收藏态取自本次会话共享结果，直接打开详情时回退到图库卡片快照。
+    favoriteState.value = isFavorite(String(route.params.id), snapshot.value?.favorited ?? false)
+    actionError.value = ''
+    // 空间内详情不展示相关图片，跳过观察器挂载，避免无意义请求。
+    if (!isSpace.value) {
+      await nextTick()
+      setupRelatedObserver()
+    }
   } catch (failure) {
     if (controller.signal.aborted) return
     if (isInvalidSessionError(failure)) {
       if (invalidateSession(currentSession.accessToken)) {
-        await router.replace({ name: 'login' })
+        await router.replace({ name: 'login', query: { redirect: route.fullPath } })
       } else {
         error.value = '登录状态已更新，请重试。'
       }
@@ -198,10 +308,37 @@ function openRelated(id: string) {
 }
 
 /**
- * 打开管理员编辑弹窗：先读取图片管理详情，取得可编辑字段的完整快照。
+ * 切换当前图片的收藏状态：先乐观更新按钮，失败时回滚并提示。
+ */
+async function toggleCurrentFavorite() {
+  const currentSession = getActiveSession()
+  if (!currentSession || !image.value || favoriteBusy.value) return
+  const id = String(image.value.id)
+  const previous = favoriteState.value
+  favoriteBusy.value = true
+  actionError.value = ''
+  notice.value = ''
+  favoriteState.value = !previous
+  rememberFavoriteState(id, !previous)
+  try {
+    favoriteState.value = await toggleFavorite(id, currentSession.accessToken)
+    notice.value = favoriteState.value ? '已加入收藏' : '已取消收藏'
+  } catch (failure) {
+    favoriteState.value = previous
+    rememberFavoriteState(id, previous)
+    actionError.value = failure instanceof ApiError
+      ? failure.message
+      : (failure instanceof Error ? failure.message : '收藏操作失败，请稍后重试。')
+  } finally {
+    favoriteBusy.value = false
+  }
+}
+
+/**
+ * 打开编辑弹窗：管理员读取管理详情，空间管理者直接复用当前详情快照。
  */
 async function openEdit() {
-  if (!isAdmin.value || adminBusy.value || !image.value) return
+  if (!canManageImage.value || adminBusy.value || !image.value) return
   const currentSession = getActiveSession()
   if (!currentSession) {
     await router.replace({ name: 'login' })
@@ -213,6 +350,39 @@ async function openEdit() {
     return
   }
   adminError.value = ''
+  // 非管理员的编辑者来自空间，详情字段已足够构造编辑快照，无需调用管理员接口。
+  if (!isAdmin.value) {
+    const detail = image.value
+    const baseline: AdminImage = {
+      id: detail.id,
+      spaceId: detail.spaceId,
+      uploaderId: detail.uploader?.id ?? '',
+      name: detail.name,
+      description: detail.description,
+      categories: detail.categories,
+      tags: detail.tags,
+      originalFilename: '',
+      originalUrl: detail.originalUrl ?? '',
+      thumbnailUrl: detail.previewUrl,
+      format: detail.format,
+      fileSize: detail.fileSize,
+      width: detail.width,
+      height: detail.height,
+      vipOnly: detail.vipOnly,
+      viewCount: detail.viewCount,
+      auditStatus: 1,
+      auditMessage: null,
+      auditorId: null,
+      auditTime: null,
+      createdAt: detail.createdAt,
+      editTime: null,
+      updateTime: detail.createdAt,
+    }
+    adminImage.value = baseline
+    Object.assign(draft, imageDraft(baseline))
+    if (!editDialog.value?.open) editDialog.value?.showModal()
+    return
+  }
   adminRequest?.abort()
   const controller = new AbortController()
   adminRequest = controller
@@ -258,7 +428,11 @@ async function submitEdit() {
   const controller = new AbortController()
   adminBusy.value = 'save'
   try {
-    await saveImage(target.id, payload, currentSession.accessToken, controller.signal)
+    if (isAdmin.value) {
+      await saveImage(target.id, payload, currentSession.accessToken, controller.signal)
+    } else {
+      await updateMyImage(target.id, payload, currentSession.accessToken, controller.signal)
+    }
     editDialog.value?.close()
     await load()
   } catch (failure) {
@@ -268,9 +442,9 @@ async function submitEdit() {
   }
 }
 
-/** 打开管理员删除确认弹窗。 */
+/** 打开删除确认弹窗。 */
 function openDelete() {
-  if (!isAdmin.value || adminBusy.value || !image.value) return
+  if (!canManageImage.value || adminBusy.value || !image.value) return
   adminError.value = ''
   if (!deleteDialog.value?.open) deleteDialog.value?.showModal()
 }
@@ -299,7 +473,11 @@ async function confirmDelete() {
   const controller = new AbortController()
   adminBusy.value = 'delete'
   try {
-    await deleteImage(id, currentSession.accessToken, controller.signal)
+    if (isAdmin.value) {
+      await deleteImage(id, currentSession.accessToken, controller.signal)
+    } else {
+      await deleteMyImage(id, currentSession.accessToken, controller.signal)
+    }
     deleteDialog.value?.close()
     // 图库列表被 KeepAlive 缓存，记录删除结果，返回后移除对应卡片。
     rememberDeletedGalleryImage(String(image.value.id))
@@ -366,7 +544,7 @@ function formatFileSize(bytes: number) {
         </svg>
         {{ backLabel }}
       </RouterLink>
-      <span class="plate-no">PLATE {{ plateNumber }}</span>
+      <span class="plate-no">{{ isSpace ? 'SPACE · 空间图片' : `PLATE ${plateNumber}` }}</span>
     </nav>
 
     <header class="bar">
@@ -382,7 +560,7 @@ function formatFileSize(bytes: number) {
         </span>
       </component>
       <div class="actions">
-        <template v-if="isAdmin">
+        <template v-if="canManageImage">
           <button type="button" class="icon-tool is-action" title="编辑图片" aria-label="编辑图片"
             :disabled="Boolean(adminBusy)" @click="openEdit">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -398,16 +576,29 @@ function formatFileSize(bytes: number) {
             </svg>
           </button>
         </template>
-        <span class="icon-tool" title="收藏功能暂未开放">
-          <svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <button v-if="!isSpace" type="button" class="icon-tool is-action" :class="{ 'is-on': favoriteState }"
+          :title="favoriteState ? '取消收藏' : '收藏'" :aria-label="favoriteState ? '取消收藏' : '收藏'"
+          :aria-pressed="favoriteState" :disabled="favoriteBusy" @click="toggleCurrentFavorite">
+          <svg width="17" height="17" viewBox="0 0 16 16" :fill="favoriteState ? 'currentColor' : 'none'"
+            aria-hidden="true">
             <path d="M4 2.6h8v10.8L8 10.4l-4 3z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
           </svg>
-        </span>
-        <span class="icon-tool" title="加入图集功能暂未开放">
+        </button>
+        <span v-if="!isSpace" class="icon-tool" title="加入图集功能暂未开放">
           <svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
           </svg>
         </span>
+        <button v-if="canShare" type="button" class="icon-tool is-action" title="分享图片" aria-label="分享图片"
+          @click="openShare">
+          <svg width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="11.6" cy="4.2" r="1.8" stroke="currentColor" stroke-width="1.3" />
+            <circle cx="4.4" cy="8" r="1.8" stroke="currentColor" stroke-width="1.3" />
+            <circle cx="11.6" cy="11.8" r="1.8" stroke="currentColor" stroke-width="1.3" />
+            <path d="M6.1 7.2 9.9 5M6.1 8.8 9.9 11" stroke="currentColor" stroke-width="1.3"
+              stroke-linecap="round" />
+          </svg>
+        </button>
         <a v-if="downloadable" class="download" :href="image.originalUrl ?? undefined" target="_blank"
           rel="noopener noreferrer" download>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -425,6 +616,11 @@ function formatFileSize(bytes: number) {
         </span>
       </div>
     </header>
+
+    <p v-if="actionError || notice" class="action-bar" role="status">
+      <span v-if="actionError" class="action-error">{{ actionError }}</span>
+      <span v-else class="action-notice">{{ notice }}</span>
+    </p>
 
     <p v-if="adminError" class="admin-alert" role="alert">{{ adminError }}</p>
 
@@ -452,7 +648,7 @@ function formatFileSize(bytes: number) {
 
     <section class="about">
       <div class="about-main">
-        <p class="eyebrow">收录于 <strong>{{ image.categories.join(' / ') || '未分类' }}</strong></p>
+        <p class="eyebrow">{{ isSpace ? '空间馆藏' : '收录于' }} <strong>{{ image.categories.join(' / ') || '未分类' }}</strong></p>
         <h1>{{ image.name }}</h1>
         <p v-if="image.description" class="description">{{ image.description }}</p>
         <ul v-if="image.tags.length" class="tags">
@@ -478,16 +674,18 @@ function formatFileSize(bytes: number) {
             <dt>体积</dt>
             <dd>{{ formatFileSize(image.fileSize) }}</dd>
           </div>
-          <div>
+          <div v-if="!isSpace">
             <dt>浏览</dt>
             <dd>{{ image.viewCount.toLocaleString('zh-CN') }}</dd>
           </div>
         </dl>
-        <p class="license">许可信息、收藏与分享功能暂未开放。</p>
+        <p v-if="!isSpace" class="license">
+          {{ image.spaceId == null ? '可通过分享按钮生成链接与二维码，对方需登录后查看。' : '空间图片仅空间成员可见，不支持分享。' }}
+        </p>
       </aside>
     </section>
 
-    <section class="related">
+    <section v-if="!isSpace" class="related">
       <div class="related-head">
         <h2>相关图片</h2>
         <p v-if="related.length">{{ related.length }} 幅相近作品</p>
@@ -632,7 +830,9 @@ function formatFileSize(bytes: number) {
       @cancel.prevent="closeDelete">
       <div class="admin-form">
         <h2 id="admin-delete-title">删除《{{ image.name }}》？</h2>
-        <p class="admin-note">删除后图片会从图库、审核队列和公开页面中移除，且无法恢复。</p>
+        <p class="admin-note">{{ isSpace
+          ? '删除后图片会从当前空间移除并释放对应容量，且无法恢复。'
+          : '删除后图片会从图库、审核队列和公开页面中移除，且无法恢复。' }}</p>
         <p v-if="adminError" class="admin-alert" role="alert">{{ adminError }}</p>
         <div class="admin-actions">
           <button type="button" class="ghost-button" autofocus :disabled="Boolean(adminBusy)"
@@ -640,6 +840,28 @@ function formatFileSize(bytes: number) {
           <button type="button" class="danger-button" :disabled="Boolean(adminBusy)" @click="confirmDelete">
             {{ adminBusy === 'delete' ? '删除中…' : '删除图片' }}
           </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog ref="shareDialog" class="admin-dialog is-narrow" aria-labelledby="share-title"
+      @cancel.prevent="closeShare">
+      <div class="admin-form">
+        <h2 id="share-title">分享《{{ image.name }}》</h2>
+        <p class="admin-note">对方打开链接或扫描二维码后需登录，登录成功会回到当前详情页。</p>
+        <label class="share-field">
+          <span>分享文案</span>
+          <textarea :value="shareText" readonly rows="4" @focus="($event.target as HTMLTextAreaElement).select()" />
+        </label>
+        <div v-if="shareBusy" class="share-qr is-loading">正在生成二维码…</div>
+        <img v-else-if="shareQrDataUrl" class="share-qr" :src="shareQrDataUrl" alt="图片分享二维码" />
+        <p v-if="shareNotice" class="share-notice" :class="{ 'is-error': shareNoticeError }" role="status">
+          {{ shareNotice }}
+        </p>
+        <div class="admin-actions">
+          <button v-if="shareQrDataUrl" type="button" class="ghost-button" @click="downloadQr">下载二维码</button>
+          <button type="button" class="ghost-button" @click="closeShare">关闭</button>
+          <button type="button" class="primary-button" @click="copyShareText">复制分享文案</button>
         </div>
       </div>
     </dialog>
@@ -737,6 +959,28 @@ function formatFileSize(bytes: number) {
 .icon-tool.is-action:disabled { opacity: 0.55; cursor: default; }
 .icon-tool.is-action.is-danger { color: #b42318; }
 .icon-tool.is-action.is-danger:hover:not(:disabled) { border-color: #b42318; }
+/* 已收藏时用强调色描金标记，与卡片上的收藏按钮保持一致。 */
+.icon-tool.is-action.is-on { color: var(--accent); border-color: var(--accent); }
+.icon-tool.is-action.is-on:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  margin: 14px 0 0;
+  font-size: 0.8rem;
+}
+.action-notice {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  min-height: 28px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.action-error { color: #b42318; }
 
 .admin-alert {
   margin: 14px 0 0;
@@ -746,6 +990,56 @@ function formatFileSize(bytes: number) {
   color: #b42318;
   font-size: 0.8rem;
   line-height: 1.5;
+}
+
+.share-field {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 0;
+}
+.share-field span {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.share-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  resize: vertical;
+}
+.share-qr {
+  display: block;
+  width: 200px;
+  height: 200px;
+  margin: 16px auto 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+.share-qr.is-loading {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.share-notice {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.78rem;
+}
+.share-notice.is-error {
+  background: #fef3f2;
+  color: #b42318;
 }
 
 .admin-dialog {
@@ -797,11 +1091,15 @@ function formatFileSize(bytes: number) {
 .admin-note { margin: 0; color: var(--muted); font-size: 0.84rem; line-height: 1.7; }
 .admin-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 18px; border-top: 1px solid var(--line); }
 .ghost-button, .primary-button, .danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 38px;
   padding: 0 16px;
   border-radius: var(--control-radius);
   font-size: 0.82rem;
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
 }
 .ghost-button { border: 1px solid var(--line); background: transparent; color: var(--muted); }

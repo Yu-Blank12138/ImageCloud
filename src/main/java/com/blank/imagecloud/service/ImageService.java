@@ -4,6 +4,7 @@ import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.SpaceImageQueryRequest;
 import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
 import com.blank.imagecloud.models.vo.image.ImageUploadResultVo;
@@ -29,12 +30,14 @@ public interface ImageService {
 
     /**
      * 独立上传图片，返回后续提交所需的访问地址和图片属性。
+     * 提供空间 ID 时先校验空间写入权限与剩余容量，避免把必然失败的图片上传到对象存储。
      *
      * @param operatorId 当前登录用户 ID
      * @param file 图片文件
+     * @param spaceId 目标空间 ID，为空表示准备上传到公共图库
      * @return 原图、压缩图访问地址及数据万象识别的图片属性
      */
-    ImageUploadResultVo uploadImage(Long operatorId, MultipartFile file);
+    ImageUploadResultVo uploadImage(Long operatorId, MultipartFile file, Long spaceId);
 
     /**
      * 校验共用上传接口返回的签名后保存图片，审核状态直接置为通过。
@@ -136,6 +139,15 @@ public interface ImageService {
      * @return 相关图片分页结果
      */
     RelatedImagePageVo getRelatedImages(Long viewerId, Long id, int page, int pageSize);
+
+    /**
+     * 分页查询空间内图片，空间所有者与成员可查看全部成员上传的图片。
+     *
+     * @param viewerId 当前登录用户 ID
+     * @param request 目标空间与分页参数
+     * @return 空间内图片分页结果
+     */
+    ImagePageVo pageSpaceImages(Long viewerId, SpaceImageQueryRequest request);
 
     /**
      * 分页查询当前用户自己上传的图片，包含待审核、已通过和未通过记录，按图片 ID 倒序。

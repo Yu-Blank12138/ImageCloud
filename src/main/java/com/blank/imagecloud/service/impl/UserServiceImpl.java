@@ -387,8 +387,8 @@ public class UserServiceImpl implements UserService {
     public PublicUserVo getPublicUser(Long id) {
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.VALIDATION_FAILED);
         UserAccount account = userAccountMapper.selectOne(Wrappers.<UserAccount>lambdaQuery()
-                .select(UserAccount::getAccount, UserAccount::getPlatformRole, UserAccount::getVipExpiresAt,
-                        UserAccount::getDisplayName, UserAccount::getAvatarUrl,
+                .select(UserAccount::getId, UserAccount::getAccount, UserAccount::getPlatformRole,
+                        UserAccount::getVipExpiresAt, UserAccount::getDisplayName, UserAccount::getAvatarUrl,
                         UserAccount::getGender, UserAccount::getBio, UserAccount::getEmail, UserAccount::getBirthMonth)
                 .eq(UserAccount::getId, id)
                 .eq(UserAccount::getStatus, UserConstant.STATUS_ACTIVE));
@@ -399,8 +399,9 @@ public class UserServiceImpl implements UserService {
                 && (account.getVipExpiresAt() == null || account.getVipExpiresAt().isBefore(LocalDate.now()))) {
             platformRole = UserConstant.ROLE_USER;
         }
-        return new PublicUserVo(account.getAccount(), platformRole, account.getDisplayName(), account.getAvatarUrl(),
-                account.getGender(), account.getBio(), account.getEmail(), account.getBirthMonth());
+        return new PublicUserVo(account.getId(), account.getAccount(), platformRole, account.getDisplayName(),
+                account.getAvatarUrl(), account.getGender(), account.getBio(), account.getEmail(),
+                account.getBirthMonth());
     }
 
     /**

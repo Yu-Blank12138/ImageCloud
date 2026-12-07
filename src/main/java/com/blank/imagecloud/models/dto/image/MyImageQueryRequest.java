@@ -23,6 +23,11 @@ public class MyImageQueryRequest extends PageRequest {
     @Schema(description = "可选名称片段，最多 64 个字符，按字面包含匹配", example = "海边")
     private String name;
 
+    /** 按所属空间 ID 精确匹配，省略表示不按空间筛选。 */
+    @Min(1)
+    @Schema(description = "可选所属空间 ID，省略表示查询本人全部图片", example = "1")
+    private Long spaceId;
+
     /** 按大分类精确匹配。 */
     @Size(max = ImageConstant.CATEGORY_MAX_LENGTH)
     @Schema(description = "可选分类，精确匹配，最多 16 个字符", example = "风景")

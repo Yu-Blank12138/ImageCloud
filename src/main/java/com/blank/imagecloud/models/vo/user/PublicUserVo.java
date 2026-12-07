@@ -8,6 +8,10 @@ import lombok.Value;
 @Value
 @Schema(description = "公开用户资料")
 public class PublicUserVo {
+    /** 用户主键，接口以字符串返回，便于加入空间时填写成员 ID。 */
+    @Schema(description = "用户 ID", example = "42")
+    Long id;
+
     @Schema(description = "登录账号，用于区分同名用户", example = "user_01")
     String account;
 

@@ -48,11 +48,11 @@ const vipExpiryText = computed(() => {
   return user.value.vipActive ? `有效期至 ${date}` : `已于 ${date} 到期`
 })
 const groups = computed(() => [
-  { title: '发现', links: [{ name: 'explore', label: '公共图库', icon: 'picture' }] },
+  { title: '发现', links: [{ name: 'explore', label: '公共图库', icon: 'picture' }, { name: 'ai-studio', label: 'AI 改图', icon: 'spark' }] },
   { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }, { name: 'my-favorites', label: '我的收藏', icon: 'bookmark' }, { name: 'image-upload', label: '上传图片', icon: 'picture' }] },
-  { title: '团队空间', links: [{ name: 'teams', label: '团队空间', icon: 'team' }] },
+  { title: '空间', links: [{ name: 'spaces', label: '我的空间', icon: 'team' }] },
   ...(user.value?.platformRole === 'ADMIN'
-    ? [{ title: '管理', links: [{ name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
+    ? [{ title: '管理', links: [{ name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-spaces', label: '空间管理', icon: 'team' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
     : []),
 ])
 
@@ -792,6 +792,15 @@ function onProfileResultsScroll(event: Event) {
   flex: 0 0 18px;
   width: 18px;
   height: 18px;
+}
+
+/* AI 改图图标：四角星形，与图片类图标区分，呼应生成式操作。 */
+.spark::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  background: currentColor;
+  clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
 }
 
 .picture {

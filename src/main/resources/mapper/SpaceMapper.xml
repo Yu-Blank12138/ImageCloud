@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.SpaceMapper">
+
+    <!--
+        原子占用容量：已用容量小于上限才允许累加，因此最后一张允许略微超出上限；
+        上限为 -1 表示不限，直接放行。is_delete = 0 排除已删除空间。
+    -->
+    <update id="tryConsumeCapacity">
+        UPDATE space
+        SET used_bytes = used_bytes + #{bytes},
+            image_count = image_count + 1
+        WHERE id = #{spaceId}
+          AND is_delete = 0
+          AND (capacity_limit_bytes &lt; 0 OR used_bytes &lt; capacity_limit_bytes)
+    </update>
+
+    <!-- 删除图片时释放容量，GREATEST 防止对账漂移导致负数 -->
+    <update id="releaseCapacity">
+        UPDATE space
+        SET used_bytes = GREATEST(used_bytes - #{bytes}, 0),
+            image_count = GREATEST(image_count - 1, 0)
+        WHERE id = #{spaceId}
+          AND is_delete = 0
+    </update>
+
+    <!-- 替换为更大图片时按差额校验，替换后不得超过上限 -->
+    <update id="tryExpandUsedBytes">
+        UPDATE space
+        SET used_bytes = used_bytes + #{delta}
+        WHERE id = #{spaceId}
+          AND is_delete = 0
+          AND (capacity_limit_bytes &lt; 0 OR used_bytes + #{delta} &lt;= capacity_limit_bytes)
+    </update>
+
+    <!-- 替换为更小图片时扣减差额，不影响图片张数 -->
+    <update id="shrinkUsedBytes">
+        UPDATE space
+        SET used_bytes = GREATEST(used_bytes - #{delta}, 0)
+        WHERE id = #{spaceId}
+          AND is_delete = 0
+    </update>
+
+    <!-- 单个空间对账：以未删除图片的原图大小与张数为准重算用量 -->
+    <update id="recomputeUsage">
+        UPDATE space s
+        SET s.used_bytes = (
+                SELECT COALESCE(SUM(i.file_size), 0) FROM image i
+                WHERE i.space_id = s.id AND i.is_delete = 0),
+            s.image_count = (
+                SELECT COUNT(*) FROM image i
+                WHERE i.space_id = s.id AND i.is_delete = 0)
+        WHERE s.id = #{spaceId}
+          AND s.is_delete = 0
+    </update>
+
+    <!-- 全量对账：先聚合各空间图片用量，再一次性回写，无图片空间归零 -->
+    <update id="recomputeAllUsage">
+        UPDATE space s
+        LEFT JOIN (
+            SELECT space_id, SUM(file_size) AS total_bytes, COUNT(*) AS total_count
+            FROM image
+            WHERE is_delete = 0 AND space_id IS NOT NULL
+            GROUP BY space_id
+        ) agg ON agg.space_id = s.id
+        SET s.used_bytes = COALESCE(agg.total_bytes, 0),
+            s.image_count = COALESCE(agg.total_count, 0)
+        WHERE s.is_delete = 0
+    </update>
+
+    <!--
+        可访问空间：自己拥有的空间，以及被邀请加入的团队空间。
+        my_role 对所有者固定为 OWNER，其余取成员表角色；成员数用子查询统计。
+    -->
+    <select id="selectAccessibleSpaces" resultType="com.blank.imagecloud.models.dto.other.SpaceRow">
+        SELECT s.id,
+               s.name,
+               s.space_type,
+               s.owner_id,
+               u.display_name AS owner_name,
+               CASE
+                   WHEN s.owner_id = #{userId} THEN 'OWNER'
+                   ELSE (SELECT m.role FROM space_member m
+                         WHERE m.space_id = s.id AND m.user_id = #{userId} LIMIT 1)
+               END AS my_role,
+               s.capacity_limit_bytes,
+               s.used_bytes,
+               s.image_count,
+               (SELECT COUNT(*) FROM space_member mc WHERE mc.space_id = s.id) AS member_count,
+               s.created_at
+        FROM space s
+        LEFT JOIN user_account u ON u.id = s.owner_id
+        WHERE s.is_delete = 0
+          AND (s.owner_id = #{userId}
+               OR EXISTS (SELECT 1 FROM space_member m2
+                          WHERE m2.space_id = s.id AND m2.user_id = #{userId}))
+        ORDER BY (s.space_type = 'PERSONAL') DESC, s.created_at DESC, s.id DESC
+    </select>
+
+    <!-- 管理员空间分页：联表所有者账号与昵称，名称使用 INSTR 做字面包含匹配 -->
+    <select id="selectAdminSpacePage" resultType="com.blank.imagecloud.models.dto.other.AdminSpaceRow">
+        SELECT s.id,
+               s.name,
+               s.space_type,
+               s.owner_id,
+               u.display_name AS owner_name,
+               u.account AS owner_account,
+               s.base_capacity_bytes,
+               s.extra_capacity_bytes,
+               s.capacity_override_bytes,
+               s.capacity_limit_bytes,
+               s.used_bytes,
+               s.image_count,
+               (SELECT COUNT(*) FROM space_member mc WHERE mc.space_id = s.id) AS member_count,
+               s.created_at,
+               s.update_time
+        FROM space s
+        LEFT JOIN user_account u ON u.id = s.owner_id
+        WHERE s.is_delete = 0
+        <if test="query.ownerId != null">
+            AND s.owner_id = #{query.ownerId}
+        </if>
+        <if test="query.spaceType != null">
+            AND s.space_type = #{query.spaceType}
+        </if>
+        <if test="query.name != null">
+            AND INSTR(s.name, #{query.name}) > 0
+        </if>
+        ORDER BY s.id DESC
+    </select>
+
+</mapper>

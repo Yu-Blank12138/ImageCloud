@@ -76,6 +76,8 @@ export async function fetchAvatar(id: string, token: string) {
 }
 
 export interface PublicProfile extends Omit<ProfileFields, 'phoneNumber'> {
+  /** 用户主键，接口以字符串返回，便于加入空间时填写成员 ID。 */
+  id: string
   /** 登录账号，用于在昵称下方展示并区分同名用户。 */
   account: string
   /** 公开身份：USER 普通用户、VIP 会员、ADMIN 平台管理员；VIP 到期后为 USER。 */
@@ -131,5 +133,5 @@ export async function fetchPublicProfile(id: string, token: string, signal: Abor
     throw failure
   }
   // 公开资料只取允许展示的字段，即使服务端意外夹带手机号也不保留。
-  return { account: data.account, platformRole: data.platformRole, displayName: data.displayName, avatarUrl: data.avatarUrl, gender: data.gender, bio: data.bio, email: data.email, birthMonth: data.birthMonth }
+  return { id: data.id, account: data.account, platformRole: data.platformRole, displayName: data.displayName, avatarUrl: data.avatarUrl, gender: data.gender, bio: data.bio, email: data.email, birthMonth: data.birthMonth }
 }

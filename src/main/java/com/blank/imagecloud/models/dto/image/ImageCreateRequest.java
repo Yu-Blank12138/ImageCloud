@@ -46,9 +46,10 @@ public class ImageCreateRequest {
     @Schema(description = "共用上传接口返回的 signature，用户和管理员创建图片时均必填")
     private String signature;
 
-    /** 所属空间 ID，省略或为空表示图片不属于任何空间。 */
+    /** 所属空间 ID，省略或为空表示上传到公共图库并进入待审核流程。 */
     @Min(1)
-    @Schema(description = "所属空间 ID，省略或为空表示图片不属于任何空间", example = "1", nullable = true)
+    @Schema(description = "所属空间 ID，省略或为空表示上传到公共图库；提供时要求当前用户具备空间写入权限，"
+            + "图片直接免审核且仅空间成员可见", example = "1", nullable = true)
     private Long spaceId;
 
     /** 图片展示名称，必填。 */

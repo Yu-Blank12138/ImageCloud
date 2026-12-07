@@ -7,15 +7,19 @@ import com.blank.imagecloud.common.ResultUtil;
 import com.blank.imagecloud.constant.PlatformRole;
 import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageImportRequest;
+import com.blank.imagecloud.models.dto.image.FavoriteQueryRequest;
 import com.blank.imagecloud.models.dto.image.ImageCreateRequest;
 import com.blank.imagecloud.models.dto.image.ImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
+import com.blank.imagecloud.models.vo.image.FavoriteImagePageVo;
+import com.blank.imagecloud.models.vo.image.FavoriteToggleVo;
 import com.blank.imagecloud.models.vo.image.ImageDetailVo;
 import com.blank.imagecloud.models.vo.image.ImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
 import com.blank.imagecloud.models.dto.image.MyImageQueryRequest;
+import com.blank.imagecloud.models.dto.image.SpaceImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
 import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
@@ -24,6 +28,7 @@ import com.blank.imagecloud.models.vo.image.RelatedImagePageVo;
 import com.blank.imagecloud.models.vo.user.UserAvatarUploadVo;
 import com.blank.imagecloud.response.Response;
 import com.blank.imagecloud.service.BatchImageImportService;
+import com.blank.imagecloud.service.FavoriteService;
 import com.blank.imagecloud.service.ImageService;
 import com.blank.imagecloud.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -64,6 +69,7 @@ public class ImageController {
     private final ImageService imageService;
     private final UserService userService;
     private final BatchImageImportService batchImageImportService;
+    private final FavoriteService favoriteService;
 
     /**
      * 返回指定用户当前头像的公开原图地址，供前端点击头像后加载。
@@ -110,14 +116,19 @@ public class ImageController {
      */
     @PostMapping(value = "/uploads", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "共用图片上传", description = "登录用户和管理员共用，上传 file 后，将 imageUrl、图片属性和 signature 用于各自创建图片。",
+    @Operation(summary = "共用图片上传", description = "登录用户和管理员共用，上传 file 后，将 imageUrl、图片属性和 signature 用于各自创建图片。"
+            + "指定 spaceId 时会先校验空间写入权限与剩余容量。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
-            description = "业务码 200 成功，4000/4001 参数无效，4010/4012 登录态无效，4130 文件过大，4150 格式不支持，5030 云服务不可用。")
+            description = "业务码 200 成功，4000/4001 参数无效，4010/4012 登录态无效，4030 无空间写入权限，"
+                    + "4093 空间容量不足，4130 文件过大，4150 格式不支持，5030 云服务不可用。")
     public Response<ImageUploadResultVo> uploadImage(
             @Parameter(description = "图片文件，最多 20MB", required = true, schema = @Schema(type = "string", format = "binary"))
-            @RequestPart("file") MultipartFile file, HttpServletResponse response) {
-        ImageUploadResultVo uploaded = imageService.uploadImage(CurrentUserContext.requireUserId(), file);
+            @RequestPart("file") MultipartFile file,
+            @Parameter(description = "可选目标空间 ID，提供时校验空间写入权限与剩余容量", example = "1")
+            @RequestParam(value = "spaceId", required = false) Long spaceId,
+            HttpServletResponse response) {
+        ImageUploadResultVo uploaded = imageService.uploadImage(CurrentUserContext.requireUserId(), file, spaceId);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(uploaded);
     }
@@ -220,13 +231,13 @@ public class ImageController {
      */
     @PostMapping(value = "/search", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "用户条件查询图片", description = "仅返回审核通过的图片；VIP 仅限制原图下载，不影响列表可见性。"
-            + "空间条件使用 spaceName，空间服务接入前提交非空名称返回 5030。"
+    @Operation(summary = "用户条件查询图片", description = "仅返回审核通过且不属于任何空间的公共图片；VIP 仅限制原图下载，不影响列表可见性。"
+            + "空间内图片默认私有，请通过空间接口查询。"
             + "不支持图片 ID、空间 ID、上传者 ID、上传者昵称或账号筛选。"
             + "所有条件同时生效，分类及格式精确匹配，标签全部匹配，默认按图片 ID 倒序。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
-            description = "业务码 200 表示成功；4001 参数无效；5030 空间名称筛选尚未接入；登录态无效时返回认证错误码。")
+            description = "业务码 200 表示成功；4001 参数无效；登录态无效时返回认证错误码。")
     public Response<ImagePageVo> searchImages(@Valid @RequestBody ImageQueryRequest request,
                                               HttpServletResponse response) {
         ImagePageVo result = imageService.pageImages(CurrentUserContext.requireUserId(), request);
@@ -244,14 +255,14 @@ public class ImageController {
     @PostMapping(value = "/gallery/search", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "公共图库关键词搜索", description = "按 keyword 在标签、分类、名称与说明间按相关度召回，"
-            + "仅返回审核通过的图片；VIP 仅限制原图下载，不影响列表可见性。"
+            + "仅返回审核通过且不属于任何空间的公共图片；VIP 仅限制原图下载，不影响列表可见性。"
             + "分类、标签、格式与创建时间范围作为过滤条件同时生效，vipOnly 只是可选的展示筛选。"
             + "sort 支持 relevance（默认，综合相关度）与 latest（最新优先）。"
-            + "空间条件使用 spaceName，空间服务接入前提交非空名称返回 5030。"
+            + "空间内图片默认私有，请通过空间接口查询。"
             + "索引不可用时降级为名称、说明与标签的模糊匹配。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
-            description = "业务码 200 表示成功；4001 参数无效；5030 空间名称筛选尚未接入；登录态无效时返回认证错误码。")
+            description = "业务码 200 表示成功；4001 参数无效；登录态无效时返回认证错误码。")
     public Response<ImagePageVo> searchGalleryImages(@Valid @RequestBody ImageSearchRequest request,
                                                      HttpServletResponse response) {
         ImagePageVo result = imageService.pageSearchImages(CurrentUserContext.requireUserId(), request);
@@ -269,7 +280,8 @@ public class ImageController {
      */
     @GetMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "获取公共图片详情",
-            description = "已审核图片对所有登录用户可见，未审核或未通过仅上传者本人可见。"
+            description = "已审核公共图片对所有登录用户可见；空间图片仅空间所有者与成员可见；"
+                    + "未审核或未通过仅上传者本人可见。"
                     + "无下载权益时 originalUrl 为空，仅返回限宽预览地址 previewUrl。",
             security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
     @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
@@ -309,6 +321,26 @@ public class ImageController {
     }
 
     /**
+     * 分页查询空间内图片，空间所有者与成员可查看全部成员上传的图片。
+     *
+     * @param request 目标空间与分页参数
+     * @param response 用于禁止缓存空间私有内容
+     * @return 空间内图片分页结果
+     */
+    @PostMapping(value = "/space", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "查询空间内图片", description = "仅空间所有者与成员可查看，返回卡片渲染字段。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4040 空间不存在或无权查看。")
+    public Response<ImagePageVo> pageSpaceImages(@Valid @RequestBody SpaceImageQueryRequest request,
+                                                 HttpServletResponse response) {
+        ImagePageVo result = imageService.pageSpaceImages(CurrentUserContext.requireUserId(), request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
+    }
+
+    /**
      * 分页查询当前登录用户自己上传的图片，包含待审核、已通过和未通过记录。
      *
      * @param request 名称、分类、审核状态与分页参数
@@ -326,6 +358,43 @@ public class ImageController {
     public Response<MyImagePageVo> pageMyImages(@Valid @RequestBody MyImageQueryRequest request,
                                                 HttpServletResponse response) {
         MyImagePageVo result = imageService.pageMyImages(CurrentUserContext.requireUserId(), request);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return ResultUtil.ok(result);
+    }
+
+    /**
+     * 切换当前用户对指定图片的收藏状态，已收藏则取消，未收藏则新增。
+     *
+     * @param id 目标图片 ID
+     * @return 切换后的收藏状态
+     */
+    @PostMapping(value = "/{id}/favorite", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "切换图片收藏状态", description = "已收藏则取消，未收藏则收藏；仅已过审图片可新增收藏。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 图片 ID 无效；4030 图片未过审；4040 图片不存在；登录态无效返回认证错误码。")
+    public Response<FavoriteToggleVo> toggleFavorite(@Parameter(description = "目标图片 ID", example = "7")
+                                                     @PathVariable("id") Long id) {
+        return ResultUtil.ok(favoriteService.toggleFavorite(id, CurrentUserContext.requireUserId()));
+    }
+
+    /**
+     * 分页查询当前登录用户收藏的图片，按收藏时间倒序。
+     *
+     * @param request 分页参数
+     * @param response 用于禁止缓存随收藏行为变化的个人结果
+     * @return 收藏图片列表、总数及分页参数的业务响应
+     */
+    @PostMapping(value = "/favorites", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "查询我的收藏图片", description = "按收藏时间倒序分页返回本人收藏的图片，"
+            + "失效图片保留并以 available=false 的占位项展示快照标题。",
+            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
+    @ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+            description = "业务码 200 表示成功；4001 参数无效；登录态无效时返回认证错误码。")
+    public Response<FavoriteImagePageVo> pageMyFavorites(@Valid @RequestBody FavoriteQueryRequest request,
+                                                         HttpServletResponse response) {
+        FavoriteImagePageVo result = favoriteService.pageMyFavorites(request, CurrentUserContext.requireUserId());
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(result);
     }

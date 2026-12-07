@@ -115,6 +115,13 @@ public class Image {
     private Integer height;
 
     /**
+     * 数据万象识别的图片主色调，格式为 0xRRGGBB；为空表示尚未建立颜色索引。
+     * 仅用于空间内按主色调筛选，替换原图时随上传元数据刷新。
+     */
+    @TableField("main_color")
+    private Integer mainColor;
+
+    /**
      * VIP 下载限制，0 表示无限制，1 表示仅有效 VIP 或管理员可下载原图；不影响列表与详情可见性。
      */
     @TableField("vip_only")

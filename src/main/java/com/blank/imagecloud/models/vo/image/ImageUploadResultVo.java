@@ -51,6 +51,13 @@ public class ImageUploadResultVo {
      */
     @Schema(description = "图片高度，单位像素")
     private Integer height;
+
+    /**
+     * 数据万象识别的图片主色调，格式为 0xRRGGBB，创建图片时随 imageMeta 原样回传。
+     */
+    @Schema(description = "图片主色调，格式 0xRRGGBB", example = "0xa18454", nullable = true)
+    private String ave;
+
     /** 上传者、原图 URL 和图片属性的服务端签名，用户或管理员创建图片时原样回传。 */
     @Schema(description = "上传结果签名，创建图片时随 imageUrl 与 imageMeta 原样提交")
     private String signature;

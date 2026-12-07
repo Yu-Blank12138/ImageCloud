@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.AiEditTaskMapper">
+
+    <!-- 只统计尚未失败或取消的任务，避免失败任务占用用户月度额度。 -->
+    <select id="sumMonthlyPoints" resultType="int">
+        SELECT COALESCE(SUM(points_cost), 0)
+        FROM ai_edit_task
+        WHERE user_id = #{userId}
+          AND created_at &gt;= #{monthStart}
+          AND status IN ('PENDING', 'RUNNING', 'SUCCEEDED')
+    </select>
+
+    <!-- 进行中的任务包含排队与生成两种状态。 -->
+    <select id="countActiveTasks" resultType="int">
+        SELECT COUNT(*)
+        FROM ai_edit_task
+        WHERE user_id = #{userId}
+          AND status IN ('PENDING', 'RUNNING')
+    </select>
+</mapper>

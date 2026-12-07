@@ -4,8 +4,10 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../api/http'
 import { getActiveSession, invalidateSession } from '../auth/session'
 import { isInvalidSessionError } from '../auth/api'
-import { consumeDeletedGalleryImages, fetchImageDetail, rememberGalleryImage, searchGalleryImages, searchImages, type GalleryImage } from '../images/search'
+import { consumeDeletedGalleryImages, fetchImageDetail, rememberGalleryImage, searchGalleryImages, searchImages, type GalleryFilters, type GalleryImage } from '../images/search'
+import { isFavorite, rememberFavoriteState, rememberFavoriteStates, toggleFavorite } from '../images/favorites'
 import { IMAGE_CATEGORIES } from '../images/categories'
+import { useAutoDismiss } from '../utils/autoDismiss'
 import PageHeader from '../components/PageHeader.vue'
 
 const PAGE_SIZE = 24
@@ -23,7 +25,59 @@ const total = ref(0)
 const page = ref(1)
 const busy = ref(false)
 const error = ref('')
+const notice = ref('')
+// 收藏成功提示展示 2 秒后自动消失。
+useAutoDismiss(notice)
+// 正在提交收藏的图片 ID，避免同一张图重复点击产生并发切换。
+const favoriteBusy = ref(new Set<string>())
 const activeCategory = ref('')
+
+/** 公共图库高级筛选条件；分类仍由上方页签控制，避免两处入口互相覆盖。 */
+interface AdvancedFilters {
+  sortBy: 'latest' | 'hottest'
+  format: string
+  vipOnly: boolean
+  tags: string[]
+  createdAtStart: string
+  createdAtEnd: string
+}
+
+/** 不含任何条件的初始筛选，展开筛选面板时作为重置基准。 */
+function emptyFilters(): AdvancedFilters {
+  return { sortBy: 'latest', format: '', vipOnly: false, tags: [], createdAtStart: '', createdAtEnd: '' }
+}
+
+// 已生效条件与面板草稿分离：关闭面板时丢弃未应用的改动。
+const appliedFilters = ref<AdvancedFilters>(emptyFilters())
+const draftFilters = ref<AdvancedFilters>(emptyFilters())
+const filterOpen = ref(false)
+const tagDraft = ref('')
+// 排序只作用于具体分类；精选按服务端每 30 分钟轮换的全局种子随机展示。
+const SORT_OPTIONS = [
+  { value: 'latest', label: '最新' },
+  { value: 'hottest', label: '最热' },
+] as const
+// 图片格式与上传支持范围一致，服务端按小写精确匹配。
+const FORMAT_OPTIONS = [
+  { value: '', label: '全部' },
+  { value: 'jpeg', label: 'JPEG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'webp', label: 'WebP' },
+  { value: 'gif', label: 'GIF' },
+  { value: 'bmp', label: 'BMP' },
+  { value: 'tiff', label: 'TIFF' },
+] as const
+// 徽标只统计生效的分组数量，而不是具体条件个数。
+const activeFilterCount = computed(() => {
+  const filters = appliedFilters.value
+  return (filters.sortBy !== 'latest' ? 1 : 0) + (filters.format ? 1 : 0) + (filters.vipOnly ? 1 : 0) +
+    (filters.tags.length ? 1 : 0) + (filters.createdAtStart || filters.createdAtEnd ? 1 : 0)
+})
+// 起止日期倒置时禁止应用，避免后端按空区间查询。
+const dateRangeInvalid = computed(() => {
+  const filters = draftFilters.value
+  return Boolean(filters.createdAtStart && filters.createdAtEnd && filters.createdAtStart > filters.createdAtEnd)
+})
 const failedIds = ref(new Set<string>())
 const session = computed(() => getActiveSession())
 // 只使用服务端给出的权益标记，到期当天的判定也由服务端完成。
@@ -73,10 +127,19 @@ async function load(target: number) {
   const before = images.value.length
   if (target <= 1) { images.value = []; total.value = 0 }
   loadedKey = isSearch.value ? `search|${keyword.value}` : `explore|${activeCategory.value}`
-  const filters = activeCategory.value ? { category: activeCategory.value } : {}
-  // 搜索结果页按相关度检索，不叠加分类；公共图库按分类浏览。
+  // 高级筛选只作用于分类浏览；关键词搜索结果保持原有相关度检索。
+  const advanced = appliedFilters.value
+  const filters: GalleryFilters = isSearch.value ? {} : {
+    category: activeCategory.value || undefined,
+    format: advanced.format || undefined,
+    tags: advanced.tags.length ? [...advanced.tags] : undefined,
+    vipOnly: advanced.vipOnly ? 1 : undefined,
+    sortBy: advanced.sortBy,
+    createdAtStart: advanced.createdAtStart ? `${advanced.createdAtStart}T00:00:00` : undefined,
+    createdAtEnd: advanced.createdAtEnd ? `${advanced.createdAtEnd}T23:59:59` : undefined,
+  }
   const fetchPage = (target: number) => isSearch.value
-    ? searchGalleryImages(keyword.value, '', target, PAGE_SIZE, currentSession.accessToken, controller.signal)
+    ? searchGalleryImages(keyword.value, filters, 'relevance', target, PAGE_SIZE, currentSession.accessToken, controller.signal)
     : searchImages(filters, target, PAGE_SIZE, currentSession.accessToken, controller.signal)
   try {
     let value = await fetchPage(target)
@@ -88,6 +151,8 @@ async function load(target: number) {
     page.value = value.page
     total.value = value.total
     images.value = target <= 1 ? value.records : mergeRecords(images.value, value.records)
+    // 列表回填的收藏态写入共享覆盖层，详情页进入时可直接读取正确初始态。
+    rememberFavoriteStates(images.value)
     // 翻页没有新增记录时视为无进展，停止自动加载，防止重复请求同一页。
     succeeded = target <= 1 || images.value.length > before
   } catch (failure) {
@@ -144,6 +209,64 @@ function selectCategory(category: string) {
   void load(1)
 }
 
+/** 展开或收起筛选面板，展开时把已生效条件复制为草稿。 */
+function toggleFilters() {
+  if (filterOpen.value) {
+    closeFilters()
+    return
+  }
+  draftFilters.value = { ...appliedFilters.value, tags: [...appliedFilters.value.tags] }
+  tagDraft.value = ''
+  filterOpen.value = true
+}
+
+/** 关闭面板并丢弃尚未应用的草稿改动。 */
+function closeFilters() {
+  filterOpen.value = false
+  tagDraft.value = ''
+}
+
+/** 重置草稿条件，已生效的列表保持不变。 */
+function resetDraft() {
+  draftFilters.value = emptyFilters()
+  tagDraft.value = ''
+}
+
+/** 应用草稿条件并回到第一页；日期倒置时保持面板打开。 */
+function applyFilters() {
+  if (dateRangeInvalid.value) return
+  appliedFilters.value = { ...draftFilters.value, tags: [...draftFilters.value.tags] }
+  closeFilters()
+  void load(1)
+}
+
+/** 把输入框中的标签按空白或逗号拆分后加入草稿，忽略重复与超长标签。 */
+function commitTagDraft() {
+  const candidates = tagDraft.value.split(/[,，;；\s]+/).map(tag => tag.trim()).filter(Boolean)
+  if (!candidates.length) return
+  const tags = [...draftFilters.value.tags]
+  for (const tag of candidates) {
+    if (tags.length >= 6) break
+    if (tag.length > 16 || tags.includes(tag)) continue
+    tags.push(tag)
+  }
+  draftFilters.value = { ...draftFilters.value, tags }
+  tagDraft.value = ''
+}
+
+/** 回车或逗号确认标签输入。 */
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+    event.preventDefault()
+    commitTagDraft()
+  }
+}
+
+/** 从草稿中移除指定标签。 */
+function removeTag(tag: string) {
+  draftFilters.value = { ...draftFilters.value, tags: draftFilters.value.tags.filter(item => item !== tag) }
+}
+
 function markFailed(id: string) {
   failedIds.value = new Set(failedIds.value).add(id)
 }
@@ -171,6 +294,43 @@ function openDetail(image: GalleryImage) {
  */
 function canDownload(image: GalleryImage) {
   return image.vipOnly !== 1 || vipVisible.value
+}
+
+/**
+ * 读取图片当前收藏态：优先使用本次会话内的最新结果，否则回退到列表回填值。
+ *
+ * @param image 列表中的图片
+ * @returns 是否已收藏
+ */
+function favoriteOf(image: GalleryImage) {
+  return isFavorite(image.id, image.favorited)
+}
+
+/**
+ * 切换卡片收藏状态：先乐观更新图标，请求失败时回滚并提示。
+ *
+ * @param image 被操作的图片
+ */
+async function toggleImageFavorite(image: GalleryImage) {
+  const currentSession = getActiveSession()
+  if (!currentSession) { await router.replace({ name: 'login' }); return }
+  if (favoriteBusy.value.has(image.id)) return
+  const previous = favoriteOf(image)
+  notice.value = ''
+  favoriteBusy.value = new Set(favoriteBusy.value).add(image.id)
+  rememberFavoriteState(image.id, !previous)
+  try {
+    const result = await toggleFavorite(image.id, currentSession.accessToken)
+    rememberFavoriteState(image.id, result)
+    notice.value = result ? '已加入收藏' : '已取消收藏'
+  } catch (failure) {
+    rememberFavoriteState(image.id, previous)
+    error.value = failure instanceof ApiError ? failure.message : (failure instanceof Error ? failure.message : '收藏操作失败，请稍后重试。')
+  } finally {
+    const pending = new Set(favoriteBusy.value)
+    pending.delete(image.id)
+    favoriteBusy.value = pending
+  }
 }
 
 /**
@@ -208,6 +368,10 @@ watch(accessKey, () => {
   total.value = 0
   error.value = ''
   activeCategory.value = ''
+  appliedFilters.value = emptyFilters()
+  draftFilters.value = emptyFilters()
+  filterOpen.value = false
+  tagDraft.value = ''
   failedIds.value = new Set()
   if (session.value) void load(1)
 }, { immediate: true, flush: 'sync' })
@@ -218,11 +382,21 @@ watch(() => (isSearch.value ? `search|${keyword.value}` : `explore|${activeCateg
   void load(1)
 })
 
+// 进入搜索结果页后筛选面板不再可见，收起以免留下悬空状态。
+watch(isSearch, (search) => {
+  if (search) closeFilters()
+})
+
 // 进入详情前记录当前滚动位置，从详情返回时恢复到刚才点击的位置。
 let savedScrollTop = 0
+// 记录上次离开的目标，用于区分「从详情返回」与「从其他页面重新进入」。
+let returningFromDetail = false
+// KeepAlive 首次激活由 accessKey 监听负责加载，这里不再重复请求。
+let activatedOnce = false
 
 onBeforeRouteLeave((to) => {
-  savedScrollTop = to.name === 'image-detail' ? window.scrollY : 0
+  returningFromDetail = to.name === 'image-detail'
+  savedScrollTop = returningFromDetail ? window.scrollY : 0
 })
 
 /**
@@ -245,11 +419,19 @@ function removeDeletedTiles() {
 
 onActivated(() => {
   removeDeletedTiles()
+  const firstActivation = !activatedOnce
+  activatedOnce = true
   if (savedScrollTop) {
     const top = savedScrollTop
     savedScrollTop = 0
     void nextTick(() => window.scrollTo(0, top))
+  } else if (!firstActivation && !returningFromDetail && !isSearch.value && !activeCategory.value) {
+    // 精选按随机种子排序：每次从其他页面重新进入都重查首屏，让用户看到新一批作品；
+    // 从详情返回与首次挂载不重查，避免打断已恢复的列表。
+    window.scrollTo(0, 0)
+    void load(1)
   }
+  returningFromDetail = false
   // 缓存实例重新激活后重新注册哨兵，避免观察器在离开期间失效导致不再自动加载。
   void nextTick(armSentinel)
 })
@@ -268,9 +450,81 @@ onBeforeUnmount(() => {
       :kicker="isSearch ? 'SEARCH RESULTS' : 'PUBLIC GALLERY'" section="发现"
       :watermark="isSearch ? '索' : '览'"
       :description="isSearch ? `按相关度展示与「${keyword}」有关的公开图片。` : '一张一张地看，按分类探索感兴趣的作品。'" />
-    <p class="scope" role="status">
-      {{ isSearch ? (busy && !images.length ? '正在搜索…' : `共 ${total} 张相关图片`) : '所有图片均可浏览，VIP 专属图片下载需要有效 VIP 权益。' }}
-    </p>
+    <div class="gallery-meta">
+      <p class="scope" role="status">
+        {{ isSearch ? (busy && !images.length ? '正在搜索…' : `共 ${total} 张相关图片`) : '所有图片均可浏览，VIP 专属图片下载需要有效 VIP 权益。' }}
+      </p>
+      <div v-if="!isSearch" class="filter-anchor">
+        <button type="button" class="filter-trigger"
+          :class="{ 'is-active': activeFilterCount > 0, 'is-open': filterOpen }"
+          :aria-expanded="filterOpen" aria-controls="gallery-filter-panel" @click="toggleFilters">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 3.5h11l-4.2 5v4l-2.6 1.2V8.5L2.5 3.5Z" stroke="currentColor" stroke-width="1.4"
+              stroke-linejoin="round" />
+          </svg>
+          筛选
+          <span v-if="activeFilterCount" class="filter-count">{{ activeFilterCount }}</span>
+        </button>
+        <div v-if="filterOpen" class="filter-scrim" aria-hidden="true" @pointerdown="closeFilters"></div>
+        <div v-if="filterOpen" id="gallery-filter-panel" class="filter-panel" role="dialog" aria-label="筛选图片">
+          <header>
+            <h3>筛选条件</h3>
+            <button type="button" class="filter-reset" @click="resetDraft">重置</button>
+          </header>
+          <section>
+            <p class="filter-label">排序方式</p>
+            <div class="filter-chips">
+              <button v-for="option in SORT_OPTIONS" :key="option.value" type="button"
+                :class="{ 'is-active': draftFilters.sortBy === option.value }"
+                @click="draftFilters.sortBy = option.value">{{ option.label }}</button>
+            </div>
+            <p v-if="!activeCategory" class="filter-hint is-muted">精选按每 30 分钟轮换，排序只作用于具体分类。</p>
+          </section>
+          <section>
+            <p class="filter-label">图片格式</p>
+            <div class="filter-chips">
+              <button v-for="option in FORMAT_OPTIONS" :key="option.value" type="button"
+                :class="{ 'is-active': draftFilters.format === option.value }"
+                @click="draftFilters.format = option.value">{{ option.label }}</button>
+            </div>
+          </section>
+          <section>
+            <p class="filter-label">访问限制</p>
+            <div class="filter-chips">
+              <button type="button" :class="{ 'is-active': !draftFilters.vipOnly }"
+                @click="draftFilters.vipOnly = false">全部</button>
+              <button type="button" :class="{ 'is-active': draftFilters.vipOnly }"
+                @click="draftFilters.vipOnly = true">仅 VIP 专属</button>
+            </div>
+          </section>
+          <section>
+            <p class="filter-label">发布时间</p>
+            <div class="filter-dates">
+              <input v-model="draftFilters.createdAtStart" type="date" aria-label="开始日期" />
+              <span>至</span>
+              <input v-model="draftFilters.createdAtEnd" type="date" aria-label="结束日期" />
+            </div>
+            <p v-if="dateRangeInvalid" class="filter-hint">开始日期不能晚于结束日期。</p>
+          </section>
+          <section>
+            <p class="filter-label">标签（全部匹配）</p>
+            <div v-if="draftFilters.tags.length" class="filter-tags">
+              <span v-for="tag in draftFilters.tags" :key="tag">
+                {{ tag }}
+                <button type="button" :aria-label="`移除标签 ${tag}`" @click="removeTag(tag)">×</button>
+              </span>
+            </div>
+            <input v-model="tagDraft" class="filter-tag-input" type="text" maxlength="16"
+              placeholder="输入标签后按回车，最多 6 个" aria-label="添加标签" @keydown="handleTagKeydown" />
+          </section>
+          <footer>
+            <button type="button" class="filter-cancel" @click="closeFilters">取消</button>
+            <button type="button" class="filter-apply" :disabled="dateRangeInvalid" @click="applyFilters">应用筛选</button>
+          </footer>
+        </div>
+      </div>
+    </div>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
     <div v-if="!isSearch" class="discovery">
       <nav class="categories" aria-label="图片分类">
@@ -291,7 +545,7 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="!images.length && !busy && !error" class="empty" role="status">
-      {{ keyword ? `没有找到与「${keyword}」相关的图片。` : activeCategory ? `「${activeCategory}」分类下还没有图片。` : '当前可见范围内还没有图片。' }}
+      {{ keyword ? `没有找到与「${keyword}」相关的图片。` : activeFilterCount ? '当前筛选条件下没有图片，试试放宽条件。' : activeCategory ? `「${activeCategory}」分类下还没有图片。` : '当前可见范围内还没有图片。' }}
     </p>
 
     <section v-if="images.length" class="masonry" aria-label="公共图片列表">
@@ -302,14 +556,17 @@ onBeforeUnmount(() => {
             loading="lazy" @error="markFailed(image.id)" />
           <div v-else class="tile-fallback">图片暂不可预览</div>
           <span v-if="image.vipOnly" class="vip">VIP</span>
-          <div class="tile-tools" aria-hidden="true">
-            <span class="tool" title="收藏功能暂未开放">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <div class="tile-tools">
+            <button type="button" class="tool is-action" :class="{ 'is-on': favoriteOf(image) }"
+              :title="favoriteOf(image) ? '取消收藏' : '收藏'" :aria-label="favoriteOf(image) ? '取消收藏' : '收藏'"
+              :aria-pressed="favoriteOf(image)" :disabled="favoriteBusy.has(image.id)"
+              @click.stop="toggleImageFavorite(image)">
+              <svg width="16" height="16" viewBox="0 0 16 16" :fill="favoriteOf(image) ? 'currentColor' : 'none'">
                 <path d="M4 2.6h8v10.8L8 10.4l-4 3z" stroke="currentColor" stroke-width="1.4"
                   stroke-linejoin="round" />
               </svg>
-            </span>
-            <span class="tool" title="加入图集功能暂未开放">
+            </button>
+            <span class="tool" title="加入图集功能暂未开放" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                 <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
               </svg>
@@ -346,10 +603,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .gallery-page { max-width: 1600px; margin: auto; padding: clamp(24px, 3vw, 44px); color: var(--ink); }
-.scope { margin: 0 0 6px; color: var(--faint); font-size: 0.78rem; }
+.gallery-meta { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.scope { margin: 0; color: var(--faint); font-size: 0.78rem; }
 
 .discovery {
-  margin: 18px 0 6px;
+  margin: 14px 0 6px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -374,6 +632,140 @@ onBeforeUnmount(() => {
 .categories button:hover { color: var(--ink); }
 .categories button.active { color: var(--ink); font-weight: 600; }
 .categories button.active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--ink); }
+
+/* 筛选入口与浮层：沿用冷瓷白与钴蓝强调，桌面为锚定浮层，窄屏收为底部卡片。 */
+.filter-anchor { position: relative; z-index: 31; flex: none; }
+
+.filter-trigger {
+  position: relative;
+  /* 高于遮罩层，保持按钮本身可再次点击收起面板。 */
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.filter-trigger:hover { border-color: var(--ink-soft); color: var(--ink); }
+.filter-trigger.is-active,
+.filter-trigger.is-open { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
+.filter-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.filter-scrim { position: fixed; inset: 0; z-index: 30; }
+
+.filter-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  z-index: 40;
+  width: min(376px, calc(100vw - 32px));
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
+  padding: 18px 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 26px 64px rgb(17 19 24 / 18%);
+  animation: filter-pop 0.16s ease both;
+}
+
+@keyframes filter-pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.filter-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.filter-panel h3 { margin: 0; font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; }
+.filter-reset { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.74rem; cursor: pointer; transition: color 0.16s ease; }
+.filter-reset:hover { color: var(--accent); }
+
+.filter-panel section { padding: 13px 0; border-bottom: 1px dashed var(--line); }
+.filter-panel section:last-of-type { border-bottom: 0; }
+.filter-label { margin: 0 0 9px; color: var(--faint); font-size: 0.64rem; letter-spacing: 0.18em; }
+
+.filter-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.filter-chips button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.filter-chips button:hover { border-color: var(--line-strong); color: var(--ink); }
+.filter-chips button.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+.filter-dates { display: flex; align-items: center; gap: 8px; }
+.filter-dates span { color: var(--faint); font-size: 0.74rem; }
+.filter-dates input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  color-scheme: light;
+}
+
+.filter-hint { margin: 7px 0 0; color: var(--warn); font-size: 0.7rem; }
+.filter-hint.is-muted { color: var(--faint); }
+
+.filter-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.filter-tags span { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 0.74rem; }
+.filter-tags button { padding: 2px; border: 0; background: none; color: inherit; font-size: 0.86rem; line-height: 1; cursor: pointer; }
+
+.filter-tag-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.filter-panel footer { display: flex; justify-content: flex-end; gap: 10px; padding-top: 15px; }
+.filter-cancel { height: 36px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--surface); color: var(--ink-soft); font: inherit; font-size: 0.78rem; cursor: pointer; }
+.filter-apply { height: 36px; padding: 0 18px; border: 1px solid var(--accent); border-radius: var(--control-radius); background: var(--accent); color: var(--on-accent); font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: opacity 0.16s ease; }
+.filter-apply:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .masonry { columns: 3; column-gap: 16px; margin-top: 22px; }
 .tile { break-inside: avoid; margin-bottom: 14px; }
@@ -414,10 +806,30 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 32px;
   height: 32px;
+  padding: 0;
+  border: 0;
   border-radius: 8px;
   background: rgb(255 255 255 / 92%);
   color: #23272e;
   cursor: not-allowed;
+}
+/* 收藏按钮是真实操作入口，需要可点击，并在已收藏时用强调色标记。 */
+.tool.is-action { cursor: pointer; transition: color 0.16s ease, background 0.16s ease; }
+.tool.is-action:hover:not(:disabled) { background: #fff; }
+.tool.is-action:disabled { opacity: 0.6; cursor: default; }
+.tool.is-on { color: var(--accent); }
+
+.notice {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin: 8px 0 0;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
 }
 
 .tile-overlay {
@@ -514,6 +926,8 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) { .masonry { columns: 2; } }
 @media (max-width: 560px) {
   .masonry { columns: 1; }
+  /* 窄屏把浮层固定到视口底部，避免被页签行右边缘挤出屏幕。 */
+  .filter-panel { position: fixed; top: auto; right: 12px; bottom: 12px; left: 12px; width: auto; max-height: 76vh; }
 }
 
 @media (hover: none) {
@@ -528,5 +942,6 @@ onBeforeUnmount(() => {
   .tile-tools,
   .tile-download { transition: none; }
   .skeleton-tile { animation: none; }
+  .filter-panel { animation: none; }
 }
 </style>

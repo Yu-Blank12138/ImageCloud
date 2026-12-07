@@ -121,6 +121,22 @@ imagecloud:
     related-cache-ttl: "5m"
     # 每日全量重建索引的时间，用于修复消息丢失造成的长期漂移。
     rebuild-cron: "${IMAGECLOUD_SEARCH_REBUILD_CRON:0 30 3 * * ?}"
+  space:
+    # 空间已用容量每日对账时间，按图片表重算用量修复漂移。
+    reconcile-cron: "${IMAGECLOUD_SPACE_RECONCILE_CRON:0 0 4 * * ?}"
+  ai:
+    # 阿里云百炼 API Key，需为华北2（北京）地域签发的 Key；通过环境变量注入，禁止写入仓库。
+    dashscope-api-key: "${IMAGECLOUD_AI_DASHSCOPE_API_KEY:}"
+    dashscope-base-url: "${IMAGECLOUD_AI_DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}"
+    image-edit-model: "${IMAGECLOUD_AI_IMAGE_EDIT_MODEL:wanx2.1-imageedit}"
+    # 厂商异步任务的轮询间隔与单个任务总超时。
+    poll-interval: "3s"
+    task-timeout: "120s"
+    # VIP 每月点数，各功能单次消耗，管理员不受额度限制。
+    vip-monthly-points: 100
+    expand-points: 10
+    matting-points: 5
+    inpaint-points: 10
 
 # springdoc-openapi项目配置
 springdoc:

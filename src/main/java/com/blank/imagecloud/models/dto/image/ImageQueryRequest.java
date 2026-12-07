@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
@@ -19,8 +20,6 @@ import java.util.Locale;
 @Setter
 @Schema(description = "用户图片分页查询条件，以 JSON 请求体提交")
 public class ImageQueryRequest extends PageRequest {
-    @Schema(description = "可选所属空间名称，空白表示不筛选；空间服务接入前，提交非空名称返回业务码 5030")
-    private String spaceName;
 
     @Size(max = ImageConstant.NAME_MAX_LENGTH)
     @Schema(description = "可选名称片段，按字面包含匹配，最多 64 字符")
@@ -43,6 +42,11 @@ public class ImageQueryRequest extends PageRequest {
             allowableValues = {"0", "1"})
     private Integer vipOnly;
 
+    @Pattern(regexp = "latest|hottest", message = "排序方式只支持 latest 或 hottest")
+    @Schema(description = "可选排序方式，latest 最新优先（默认），hottest 浏览量优先；精选随机轮换不受该参数影响",
+            allowableValues = {"latest", "hottest"}, defaultValue = "latest")
+    private String sortBy = ImageConstant.GALLERY_SORT_LATEST;
+
     @Schema(description = "可选创建时间下限，包含边界，无时区本地时间",
             type = "string", format = "local-date-time", example = "2026-11-01T00:00:00")
     private LocalDateTime createdAtStart;
@@ -52,12 +56,14 @@ public class ImageQueryRequest extends PageRequest {
     private LocalDateTime createdAtEnd;
 
     /**
-     * 规整空间名称，空白表示不筛选，名称与内部空间 ID 的关联由空间服务负责。
+     * 规整排序方式，空白使用最新优先，其余统一转小写后交由参数校验拦截非法值。
      *
-     * @param spaceName 可选的所属空间名称
+     * @param sortBy 可选排序方式
      */
-    public void setSpaceName(String spaceName) {
-        this.spaceName = spaceName == null || spaceName.isBlank() ? null : spaceName.strip();
+    public void setSortBy(String sortBy) {
+        this.sortBy = sortBy == null || sortBy.isBlank()
+                ? ImageConstant.GALLERY_SORT_LATEST
+                : sortBy.strip().toLowerCase(Locale.ROOT);
     }
 
     /**

@@ -90,6 +90,7 @@ onBeforeUnmount(() => { ++generation; request?.abort() })
         <div class="profile-identity">
           <h2>{{ name }}</h2>
           <p v-if="user.account">@{{ user.account }}</p>
+          <p v-if="user.id" class="profile-id">ID {{ user.id }}</p>
           <p v-if="!publicId && hasAvatarDraft">头像尚未保存，请到账户设置确认保存。</p>
         </div>
       </div>
@@ -191,6 +192,15 @@ dialog p {
 .profile-identity {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* 用户 ID 弱化展示，选中即可整体复制，便于在空间成员管理中使用。 */
+.profile-id {
+  margin: 4px 0 0;
+  color: #8b919c;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  user-select: all;
 }
 
 /* 个人简介单独成卡，位于信息卡下方。 */

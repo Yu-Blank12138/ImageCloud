@@ -31,4 +31,7 @@ public class ImageVo {
 
     @Schema(description = "VIP 下载限制，0 无限制，1 仅有效 VIP 可下载")
     Integer vipOnly;
+
+    @Schema(description = "当前登录用户是否已收藏该图片", requiredMode = Schema.RequiredMode.REQUIRED)
+    Boolean favorited = false;
 }

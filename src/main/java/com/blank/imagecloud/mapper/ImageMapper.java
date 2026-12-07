@@ -2,6 +2,7 @@ package com.blank.imagecloud.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.blank.imagecloud.models.dto.image.UploaderThumbnailRow;
+import com.blank.imagecloud.models.dto.other.ImageColorRow;
 import com.blank.imagecloud.models.dto.other.ViewCountDelta;
 import com.blank.imagecloud.models.entity.Image;
 import org.apache.ibatis.annotations.Param;
@@ -45,4 +46,14 @@ public interface ImageMapper extends BaseMapper<Image> {
     List<Long> selectRelatedIdsByTags(@Param("excludeId") Long excludeId,
                                       @Param("tags") Collection<String> tags,
                                       @Param("limit") int limit);
+
+    /**
+     * 查询空间内已建立颜色索引的图片 ID 与主色调，供主色筛选在内存中匹配与排序。
+     * SQL 定义在 mapper/ImageMapper.xml，仅返回必要字段并限制候选数量。
+     *
+     * @param spaceId 目标空间 ID
+     * @param limit 候选数量上限
+     * @return 按图片 ID 倒序截取的候选行
+     */
+    List<ImageColorRow> selectSpaceColorCandidates(@Param("spaceId") Long spaceId, @Param("limit") int limit);
 }

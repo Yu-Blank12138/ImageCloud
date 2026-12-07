@@ -1,5 +1,6 @@
 package com.blank.imagecloud.constant;
 
+import java.time.Duration;
 import java.util.List;
 
 /** 图片字段约束、审核状态、存储相关常量以及图片分类闭集。 */
@@ -46,6 +47,15 @@ public final class ImageConstant {
 
     /** 详情页限宽预览图的最大宽度，避免向无下载权益的用户下发完整原图。 */
     public static final int PREVIEW_MAX_WIDTH = 1600;
+
+    /** 空间颜色筛选的默认容差，取值范围 0–100，越大召回越宽。 */
+    public static final int COLOR_TOLERANCE_DEFAULT = 30;
+
+    /** 颜色容差每提高 1 个点对应的色相角度，默认容差 30 约等于 ±54°。 */
+    public static final double COLOR_HUE_DEGREES_PER_TOLERANCE = 1.8;
+
+    /** 空间颜色筛选单次加载的候选图片上限，超出部分不参与本次匹配。 */
+    public static final int SPACE_COLOR_CANDIDATE_LIMIT = 5000;
 
     /** 图片未关联空间时使用的默认对象存储前缀。 */
     public static final String DEFAULT_STORAGE_PREFIX = "images/";
@@ -118,6 +128,33 @@ public final class ImageConstant {
 
     /** 关键词搜索中说明命中的权重倍数，权重最低，仅用于扩大召回。 */
     public static final float SEARCH_WEIGHT_DESCRIPTION = 1F;
+
+    /** 公共图库排序方式：最新优先，默认值。 */
+    public static final String GALLERY_SORT_LATEST = "latest";
+
+    /** 公共图库排序方式：浏览量优先。 */
+    public static final String GALLERY_SORT_HOTTEST = "hottest";
+
+    /** 公共图库分页缓存键前缀，后接查询参数的 MD5，避免中文分类直接出现在键名中。 */
+    public static final String GALLERY_PAGE_CACHE_KEY_PREFIX = "imagecloud:gallery:page:";
+
+    /** 公共图库分页缓存键版本号，筛选语义变化时递增以废弃旧键。 */
+    public static final String GALLERY_PAGE_CACHE_VERSION = "v1";
+
+    /** 公共图库分页缓存允许的最大页码，覆盖多数用户的无限滚动深度，更深的页面命中率过低直接查询数据库。 */
+    public static final int GALLERY_PAGE_CACHE_MAX_PAGE = 5;
+
+    /** 公共图库分页缓存有效期，写入时额外附加 0-9 秒随机抖动避免同时过期。 */
+    public static final Duration GALLERY_PAGE_CACHE_TTL = Duration.ofMinutes(5);
+
+    /** 空结果缓存有效期，短于正常结果，避免新审核通过的图片被长时间遮挡。 */
+    public static final Duration GALLERY_PAGE_CACHE_EMPTY_TTL = Duration.ofSeconds(10);
+
+    /** 精选随机排序种子键，全局共享；过期即生成新种子，所有用户在同一窗口内看到同一顺序。 */
+    public static final String FEATURED_SEED_KEY = "imagecloud:gallery:featured-seed";
+
+    /** 精选随机排序种子的轮换周期，每 30 分钟更换一颗新种子。 */
+    public static final Duration FEATURED_SEED_TTL = Duration.ofMinutes(30);
 
     private ImageConstant() {
     }

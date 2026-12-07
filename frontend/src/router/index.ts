@@ -3,7 +3,6 @@ import { ensureSession, getActiveSession } from '../auth/session'
 import LoginView from '../views/LoginView.vue'
 import RegisterView from '../views/RegisterView.vue'
 import SessionRetryView from '../views/SessionRetryView.vue'
-import WorkspaceView from '../views/WorkspaceView.vue'
 import AppLayout from '../layouts/AppLayout.vue'
 
 const router = createRouter({
@@ -30,9 +29,12 @@ const router = createRouter({
         { path: 'workspace', name: 'workspace', component: () => import('../views/MyImagesView.vue'), meta: { title: '我的图库', section: '我的空间' } },
         { path: 'favorites', name: 'my-favorites', component: () => import('../views/MyFavoritesView.vue'), meta: { title: '我的收藏', section: '我的空间' } },
         { path: 'explore', name: 'explore', component: () => import('../views/GalleryView.vue'), meta: { title: '公共图库', section: '发现' } },
+        { path: 'ai', name: 'ai-studio', component: () => import('../views/AiStudioView.vue'), meta: { title: 'AI 改图', section: '发现' } },
         { path: 'search', name: 'search', component: () => import('../views/GalleryView.vue'), meta: { title: '图片搜索', section: '发现' } },
         { path: 'image/:id', name: 'image-detail', component: () => import('../views/ImageDetailView.vue'), meta: { title: '图片详情', section: '发现' } },
-        { path: 'teams', name: 'teams', component: WorkspaceView, meta: { title: '团队空间', section: '团队' } },
+        { path: 'spaces', name: 'spaces', component: () => import('../views/SpacesView.vue'), meta: { title: '我的空间', section: '空间' } },
+        { path: 'spaces/:id', name: 'space-detail', component: () => import('../views/SpaceDetailView.vue'), meta: { title: '空间详情', section: '空间' } },
+        { path: 'teams', name: 'teams', redirect: { name: 'spaces' } },
         { path: 'admin/images', name: 'admin-images', component: () => import('../views/AdminImagesView.vue'), meta: { title: '图片管理', section: '管理' } },
         { path: 'admin/audit', name: 'admin-audit', component: () => import('../views/AdminAuditView.vue'), meta: { title: '图片审核', section: '管理' } },
         {
@@ -41,6 +43,12 @@ const router = createRouter({
           component: () => import('../views/AdminUsersView.vue'),
           meta: { title: '用户管理', section: '管理' },
         },
+        {
+          path: 'admin/spaces',
+          name: 'admin-spaces',
+          component: () => import('../views/AdminSpacesView.vue'),
+          meta: { title: '空间管理', section: '管理' },
+        },
       ],
     },
   ],
@@ -48,10 +56,10 @@ const router = createRouter({
 
 // 受保护页面先确认会话，管理接口仍会独立检查最新角色。
 router.beforeEach(async (to, from) => {
-  const adminPage = ['admin-users', 'admin-images', 'admin-audit'].includes(String(to.name))
+  const adminPage = ['admin-users', 'admin-images', 'admin-audit', 'admin-spaces'].includes(String(to.name))
   if (!to.meta.requiresAuth) return
   const status = await ensureSession()
-  if (status === 'anonymous') return { name: 'login', replace: true }
+  if (status === 'anonymous') return { name: 'login', query: { redirect: to.fullPath }, replace: true }
   if (status === 'unavailable') {
     const state = {
       resumeRoute: String(to.name ?? 'workspace'),

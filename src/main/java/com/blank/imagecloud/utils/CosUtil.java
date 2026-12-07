@@ -5,6 +5,7 @@ import com.blank.imagecloud.config.CosConfig;
 import com.blank.imagecloud.exception.ErrorCode;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.exception.CosClientException;
+import com.qcloud.cos.exception.CosServiceException;
 import com.qcloud.cos.model.GetObjectRequest;
 import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.PutObjectRequest;
@@ -124,5 +125,97 @@ public class CosUtil {
      */
     private void requireBucket() {
         ThrowUtils.throwIf(!StringUtils.hasText(cosConfig.getBucket()), ErrorCode.INTERNAL_ERROR, "COS 存储桶未配置");
+    }
+
+    /**
+     * 以流式方式写入任意对象，调用方负责关闭输入流，相同对象键会覆盖已有对象。
+     *
+     * @param inputStream 已打开的对象内容流
+     * @param contentLength 内容长度，单位字节
+     * @param contentType MIME 类型
+     * @param objectKey 存储桶内的完整对象键
+     * @return 写入后的对象键
+     */
+    public String uploadStream(InputStream inputStream, long contentLength, String contentType, String objectKey) {
+        ThrowUtils.throwIf(inputStream == null, ErrorCode.VALIDATION_FAILED, "对象内容不能为空");
+        ThrowUtils.throwIf(!StringUtils.hasText(objectKey), ErrorCode.VALIDATION_FAILED, "对象键不能为空");
+        requireBucket();
+
+        ObjectMetadata metadata = new ObjectMetadata();
+        metadata.setContentLength(contentLength);
+        metadata.setContentType(StringUtils.hasText(contentType)
+                ? contentType : MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        try {
+            cosClient.putObject(new PutObjectRequest(cosConfig.getBucket(), objectKey, inputStream, metadata));
+        } catch (CosClientException exception) {
+            log.error("Failed to upload stream to COS, objectKey={}", objectKey, exception);
+            ThrowUtils.throwException(ErrorCode.SERVICE_UNAVAILABLE, "文件上传失败，请稍后重试");
+        }
+        return objectKey;
+    }
+
+    /**
+     * 通过数据万象处理能力下载对象，例如抠图 ci-process=AIPicMatting。
+     * 返回的处理结果不落新对象，由调用方读取后自行转存。
+     *
+     * @param objectKey 源对象键
+     * @param ciProcess 数据万象处理参数，例如 AIPicMatting
+     * @return 处理结果的输入流，调用方负责关闭
+     */
+    public InputStream downloadWithCiProcess(String objectKey, String ciProcess) {
+        ThrowUtils.throwIf(!StringUtils.hasText(objectKey), ErrorCode.VALIDATION_FAILED, "对象键不能为空");
+        ThrowUtils.throwIf(!StringUtils.hasText(ciProcess), ErrorCode.VALIDATION_FAILED, "处理参数不能为空");
+        requireBucket();
+
+        try {
+            GetObjectRequest request = new GetObjectRequest(cosConfig.getBucket(), objectKey);
+            request.putCustomQueryParameter("ci-process", ciProcess);
+            return cosClient.getObject(request).getObjectContent();
+        } catch (CosServiceException exception) {
+            // 抠图等 AI 接口对图片格式有额外限制，单独识别后返回可操作的提示。
+            if ("InvalidImageFormat".equals(exception.getErrorCode())) {
+                log.warn("COS CI rejected image format, objectKey={}, ciProcess={}", objectKey, ciProcess);
+                ThrowUtils.throwException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "该图片格式不支持此功能，请更换 JPG 或 PNG 图片");
+            }
+            log.error("Failed to process object with COS CI, objectKey={}, ciProcess={}", objectKey, ciProcess, exception);
+            ThrowUtils.throwException(ErrorCode.SERVICE_UNAVAILABLE, "图片处理失败，请稍后重试");
+            return null;
+        } catch (CosClientException exception) {
+            log.error("Failed to process object with COS CI, objectKey={}, ciProcess={}", objectKey, ciProcess, exception);
+            ThrowUtils.throwException(ErrorCode.SERVICE_UNAVAILABLE, "图片处理失败，请稍后重试");
+            return null;
+        }
+    }
+
+    /**
+     * 返回当前存储桶的公网地址前缀，用于判断地址是否已经属于本桶。
+     *
+     * @return 形如 https://bucket.cos.region.myqcloud.com/ 的前缀
+     */
+    public String getBucketUrlPrefix() {
+        requireBucket();
+        return "https://" + cosConfig.getBucket() + ".cos." + cosConfig.getRegion() + ".myqcloud.com/";
+    }
+
+    /**
+     * 从本桶公网地址解析对象键，外部地址返回 null。
+     *
+     * @param url 图片地址
+     * @return 对象键，非本桶地址时返回 null
+     */
+    public String resolveObjectKey(String url) {
+        if (!StringUtils.hasText(url)) {
+            return null;
+        }
+        String prefix = getBucketUrlPrefix();
+        if (!url.startsWith(prefix)) {
+            return null;
+        }
+        String objectKey = url.substring(prefix.length());
+        int queryIndex = objectKey.indexOf('?');
+        if (queryIndex >= 0) {
+            objectKey = objectKey.substring(0, queryIndex);
+        }
+        return StringUtils.hasText(objectKey) ? objectKey : null;
     }
 }

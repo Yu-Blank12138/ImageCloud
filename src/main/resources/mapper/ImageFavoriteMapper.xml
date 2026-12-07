@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.ImageFavoriteMapper">
+
+    <!-- 批量回填收藏态：user_id 等值 + image_id IN 多段点查，覆盖索引不回表 -->
+    <select id="selectFavoritedImageIds" resultType="java.lang.Long">
+        SELECT image_id
+        FROM image_favorite
+        WHERE user_id = #{userId}
+          AND image_id IN
+        <foreach collection="imageIds" item="imageId" open="(" separator="," close=")">
+            #{imageId}
+        </foreach>
+    </select>
+
+    <!-- 我的收藏联表分页：收藏关系为主表，LEFT JOIN 保证失效图片保留为占位行；
+         图片侧仅取未删除记录，过审与否由 available 表达式标记，被驳回内容不下发卡片字段 -->
+    <resultMap id="FavoriteImageRowMap" type="com.blank.imagecloud.models.dto.other.FavoriteImageRow">
+        <result column="image_id" property="imageId"/>
+        <result column="image_name" property="imageName"/>
+        <result column="favorited_at" property="favoritedAt"/>
+        <result column="available" property="available"/>
+        <result column="categories" property="categories"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="thumbnail_object_key" property="thumbnailObjectKey"/>
+        <result column="width" property="width"/>
+        <result column="height" property="height"/>
+        <result column="vip_only" property="vipOnly"/>
+        <result column="uploader_id" property="uploaderId"/>
+        <result column="uploader_display_name" property="uploaderDisplayName"/>
+        <result column="uploader_avatar_url" property="uploaderAvatarUrl"/>
+    </resultMap>
+
+    <select id="selectMyFavoritePage" resultMap="FavoriteImageRowMap">
+        SELECT f.image_id,
+               COALESCE(CASE WHEN i.audit_status = 1 THEN i.name END, f.image_name) AS image_name,
+               f.created_at AS favorited_at,
+               (i.id IS NOT NULL AND i.audit_status = 1) AS available,
+               CASE WHEN i.audit_status = 1 THEN i.categories END AS categories,
+               CASE WHEN i.audit_status = 1 THEN i.thumbnail_object_key END AS thumbnail_object_key,
+               CASE WHEN i.audit_status = 1 THEN i.width END AS width,
+               CASE WHEN i.audit_status = 1 THEN i.height END AS height,
+               CASE WHEN i.audit_status = 1 THEN i.vip_only END AS vip_only,
+               u.id AS uploader_id,
+               u.display_name AS uploader_display_name,
+               u.avatar_url AS uploader_avatar_url
+        FROM image_favorite f
+        LEFT JOIN image i ON i.id = f.image_id AND i.is_delete = 0 AND i.space_id IS NULL
+        LEFT JOIN user_account u ON u.id = i.uploader_id AND u.status = 'ACTIVE' AND i.audit_status = 1
+        WHERE f.user_id = #{userId}
+        ORDER BY f.created_at DESC, f.id DESC
+    </select>
+</mapper>

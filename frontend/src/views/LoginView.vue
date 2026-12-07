@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { login } from '../auth/api'
 import { startSession } from '../auth/session'
 import AuthLayout from '../components/AuthLayout.vue'
 
 const router = useRouter()
+const route = useRoute()
 // 注册账号通过浏览器历史状态传递，避免将它写入 URL。
 const historyAccount: unknown = window.history.state?.registeredAccount
 const registeredAccount = typeof historyAccount === 'string' ? historyAccount : ''
@@ -40,7 +41,12 @@ async function submit() {
     if (attempt.signal.aborted) return
     startSession(result)
     password.value = ''
-    await router.replace({ name: 'workspace' })
+    // 分享链接等场景会携带站内回跳地址；只接受站内路径，避免开放重定向。
+    const redirect = route.query.redirect
+    const target = typeof redirect === 'string' && redirect.startsWith('/')
+      && !redirect.startsWith('//') && !redirect.startsWith('/login')
+      ? redirect : '/'
+    await router.replace(target)
   } catch (failure) {
     if (!attempt.signal.aborted) {
       error.value = failure instanceof Error ? failure.message : '登录失败，请重试。'

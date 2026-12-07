@@ -15,6 +15,7 @@
             FROM image
             WHERE is_delete = 0
               AND audit_status = 1
+              AND space_id IS NULL
               AND thumbnail_object_key IS NOT NULL
               AND thumbnail_object_key &lt;&gt; ''
               AND uploader_id IN
@@ -55,6 +56,7 @@
         FROM image
         WHERE is_delete = 0
           AND audit_status = 1
+          AND space_id IS NULL
           AND id &lt;&gt; #{excludeId}
           AND (
             <foreach collection="tags" item="tag" separator=" OR ">
@@ -62,6 +64,22 @@
             </foreach>
           )
         ORDER BY view_count DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!--
+        空间颜色筛选候选：仅取已建立主色调索引的空间图片，按 ID 倒序截断，
+        色相距离与分页在应用层完成，避免数据库端排序无法命中索引。
+    -->
+    <select id="selectSpaceColorCandidates"
+            resultType="com.blank.imagecloud.models.dto.other.ImageColorRow">
+        SELECT id, main_color
+        FROM image
+        WHERE space_id = #{spaceId}
+          AND is_delete = 0
+          AND audit_status = 1
+          AND main_color IS NOT NULL
+        ORDER BY id DESC
         LIMIT #{limit}
     </select>
 

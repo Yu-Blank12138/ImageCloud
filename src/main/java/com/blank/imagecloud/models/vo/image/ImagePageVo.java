@@ -1,12 +1,18 @@
 package com.blank.imagecloud.models.vo.image;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import lombok.Value;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 
 import java.util.List;
 
 /** 用户可见图片分页查询的结果。 */
-@Value
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
 @Schema(description = "用户可见图片分页结果")
 public class ImagePageVo {
     @Schema(description = "当前页的图片详情，按当前排序方式排列")

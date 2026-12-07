@@ -77,6 +77,7 @@ public class ImageUploadSignature {
      */
     private byte[] payload(Long userId, String imageUrl, ImageUploadMetaRequest meta) throws IOException {
         return objectMapper.writeValueAsBytes(new Object[]{"image-upload", userId, imageUrl,
-                meta.getWidth(), meta.getHeight(), meta.getFormat(), meta.getFileSize(), meta.getOriginalFilename()});
+                meta.getWidth(), meta.getHeight(), meta.getFormat(), meta.getFileSize(), meta.getAve(),
+                meta.getOriginalFilename()});
     }
 }

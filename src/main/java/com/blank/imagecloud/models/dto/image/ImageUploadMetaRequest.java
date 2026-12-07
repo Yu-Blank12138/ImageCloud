@@ -55,6 +55,14 @@ public class ImageUploadMetaRequest {
     private Long fileSize;
 
     /**
+     * 数据万象返回的图片主色调，格式为 0xRRGGBB，用于空间内按主色调筛选。
+     */
+    @Size(min = 8, max = 8)
+    @Pattern(regexp = "^0x[0-9a-fA-F]{6}$")
+    @Schema(description = "数据万象识别的图片主色调，格式 0xRRGGBB", example = "0xa18454", nullable = true)
+    private String ave;
+
+    /**
      * 上传文件原始名称，创建图片时须原样回传以校验签名；管理员更新图片时省略则使用对象文件名。
      */
     @Size(max = 255)
@@ -78,5 +86,14 @@ public class ImageUploadMetaRequest {
     public void setOriginalFilename(String originalFilename) {
         this.originalFilename = originalFilename == null || originalFilename.isBlank()
                 ? null : originalFilename.strip();
+    }
+
+    /**
+     * 规整主色调，统一转小写并去掉首尾空白，便于签名比对。
+     *
+     * @param ave 数据万象返回的主色调
+     */
+    public void setAve(String ave) {
+        this.ave = ave == null || ave.isBlank() ? null : ave.strip().toLowerCase(Locale.ROOT);
     }
 }

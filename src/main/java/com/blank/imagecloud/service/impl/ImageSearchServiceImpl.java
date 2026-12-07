@@ -168,7 +168,9 @@ public class ImageSearchServiceImpl implements ImageSearchService {
             return;
         }
         Image image = imageMapper.selectById(imageId);
+        // 空间图片默认私有，不进入公共检索索引；审核未通过或空间图片一律删除文档。
         boolean approved = image != null
+                && image.getSpaceId() == null
                 && Objects.equals(image.getAuditStatus(), ImageConstant.AUDIT_STATUS_APPROVED);
         if (!approved) {
             deleteDocument(imageId);
@@ -236,6 +238,7 @@ public class ImageSearchServiceImpl implements ImageSearchService {
             Page<Image> page = imageMapper.selectPage(
                     new Page<>(pageNumber, REBUILD_PAGE_SIZE, false),
                     Wrappers.<Image>lambdaQuery()
+                            .isNull(Image::getSpaceId)
                             .eq(Image::getAuditStatus, ImageConstant.AUDIT_STATUS_APPROVED)
                             .orderByAsc(Image::getId));
             List<Image> records = page.getRecords();
@@ -412,8 +415,10 @@ public class ImageSearchServiceImpl implements ImageSearchService {
                     .boost(ImageConstant.RELATED_WEIGHT_TAGS))));
         }
         if (source.getCategories() != null && !source.getCategories().isEmpty()) {
+            // 「其它」是兜底分类，几乎覆盖所有未归类图片，作为召回条件会让相关性退化，直接剔除。
             List<FieldValue> values = source.getCategories().stream()
                     .filter(StringUtils::hasText)
+                    .filter(category -> !ImageConstant.CATEGORY_OTHER.equals(category))
                     .map(FieldValue::of)
                     .toList();
             if (!values.isEmpty()) {

@@ -16,10 +16,16 @@ public enum ErrorCode {
     CONFLICT(4090, "资源状态冲突"),
     EDIT_LEASE_CONFLICT(4091, "编辑租约冲突"),
     EDIT_VERSION_CONFLICT(4092, "图片版本冲突"),
+    SPACE_QUOTA_EXCEEDED(4093, "空间容量不足"),
+    SPACE_LIMIT_REACHED(4094, "可创建的空间数量已达上限"),
+    AI_EDIT_TASK_CONFLICT(4095, "已有 AI 改图任务进行中"),
     PAYLOAD_TOO_LARGE(4130, "请求体或上传文件过大"),
     UNSUPPORTED_MEDIA_TYPE(4150, "请求媒体类型不受支持"),
+    AI_EDIT_CONTENT_REJECTED(4220, "内容审核未通过"),
+    AI_EDIT_QUOTA_EXCEEDED(4290, "AI 改图额度不足"),
     INTERNAL_ERROR(5000, "服务端内部错误"),
-    SERVICE_UNAVAILABLE(5030, "服务暂时不可用");
+    SERVICE_UNAVAILABLE(5030, "服务暂时不可用"),
+    AI_EDIT_PROVIDER_ERROR(5031, "AI 改图服务暂时不可用");
 
     private final int code;
     private final String message;

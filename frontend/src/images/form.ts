@@ -51,6 +51,7 @@ export function imagePayload(draft: ReturnType<typeof imageDraft>, baseline: Adm
       format: upload.format,
       fileSize: upload.fileSize,
       originalFilename: upload.originalFilename,
+      ave: upload.ave ?? null,
     }
   }
   if (!baseline || name !== baseline.name) fields.name = name
