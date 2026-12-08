@@ -1,4 +1,4 @@
-package com.blank.imagecloud.models.dto.other;
+package com.blank.imagecloud.models.dto.other.ai;
 
 import lombok.Getter;
 import lombok.Setter;

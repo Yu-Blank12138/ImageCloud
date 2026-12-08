@@ -2,13 +2,19 @@ package com.blank.imagecloud.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.blank.imagecloud.models.dto.other.AdminSpaceRow;
-import com.blank.imagecloud.models.dto.other.SpaceRow;
+import com.blank.imagecloud.models.dto.other.analytics.AdminSpaceOverviewRow;
+import com.blank.imagecloud.models.dto.other.analytics.AdminSpaceRankRow;
+import com.blank.imagecloud.models.dto.other.analytics.AdminSpaceStatsRow;
+import com.blank.imagecloud.models.dto.other.analytics.AdminSpaceTrendRow;
+import com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow;
+import com.blank.imagecloud.models.dto.other.space.AdminSpaceRow;
+import com.blank.imagecloud.models.dto.other.space.SpaceRow;
 import com.blank.imagecloud.models.dto.space.AdminSpaceQueryRequest;
 import com.blank.imagecloud.models.entity.Space;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -88,4 +94,41 @@ public interface SpaceMapper extends BaseMapper<Space> {
      */
     Page<AdminSpaceRow> selectAdminSpacePage(Page<AdminSpaceRow> page,
                                              @Param("query") AdminSpaceQueryRequest query);
+
+    /**
+     * 统计全平台未删除空间总数与已用容量之和。
+     *
+     * @return 空间概览聚合行
+     */
+    AdminSpaceOverviewRow selectAdminAnalyticsOverview();
+
+    /**
+     * 统计未删除空间的类型分布。
+     *
+     * @return 空间类型分布行
+     */
+    List<AnalyticsDistributionRow> selectAdminSpaceTypeDistribution();
+
+    /**
+     * 统计空间规模、容量利用与空置、接近上限数量。
+     *
+     * @return 空间统计聚合行
+     */
+    AdminSpaceStatsRow selectAdminSpaceStats();
+
+    /**
+     * 按日统计新建空间数量。
+     *
+     * @param start 统计起始时间，包含该时刻
+     * @return 按日期升序排列的趋势行，缺失日期由服务层补零
+     */
+    List<AdminSpaceTrendRow> selectAdminSpaceTrend(@Param("start") LocalDateTime start);
+
+    /**
+     * 按已用容量倒序查询空间排行。
+     *
+     * @param limit 返回数量上限
+     * @return 空间排行行
+     */
+    List<AdminSpaceRankRow> selectAdminSpaceRank(@Param("limit") int limit);
 }

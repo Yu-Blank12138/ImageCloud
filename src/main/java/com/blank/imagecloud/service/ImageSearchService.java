@@ -1,7 +1,7 @@
 package com.blank.imagecloud.service;
 
 import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
-import com.blank.imagecloud.models.dto.other.ImageSearchHits;
+import com.blank.imagecloud.models.dto.other.search.ImageSearchHits;
 import com.blank.imagecloud.models.entity.Image;
 
 import java.util.List;

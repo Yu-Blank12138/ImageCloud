@@ -26,6 +26,7 @@ CREATE TABLE user_account (
 
     PRIMARY KEY (id),
     UNIQUE KEY uk_user_account_account (account),
+    KEY idx_user_created (is_delete, created_at),
     CONSTRAINT chk_user_account_gender CHECK (gender IN (0, 1, 2)),
     CONSTRAINT chk_user_account_role CHECK (platform_role IN ('USER', 'VIP', 'ADMIN')),
     CONSTRAINT chk_user_account_vip_expiry CHECK (platform_role <> 'VIP' OR vip_expires_at IS NOT NULL),
@@ -65,6 +66,9 @@ CREATE TABLE image (
 
     PRIMARY KEY (id),
     KEY idx_image_space (space_id, is_delete, id),
+    KEY idx_image_uploader_created (uploader_id, is_delete, created_at),
+    KEY idx_image_created (is_delete, created_at),
+    KEY idx_image_gallery_created (space_id, audit_status, is_delete, created_at),
     KEY idx_image_categories (space_id, is_delete, (CAST(categories AS CHAR(16) ARRAY)), id),
     KEY idx_image_hot (space_id, audit_status, is_delete, view_count, id),
     KEY idx_image_original_object (original_object_key),

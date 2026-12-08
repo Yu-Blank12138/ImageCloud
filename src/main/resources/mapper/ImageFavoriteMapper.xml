@@ -15,7 +15,7 @@
 
     <!-- 我的收藏联表分页：收藏关系为主表，LEFT JOIN 保证失效图片保留为占位行；
          图片侧仅取未删除记录，过审与否由 available 表达式标记，被驳回内容不下发卡片字段 -->
-    <resultMap id="FavoriteImageRowMap" type="com.blank.imagecloud.models.dto.other.FavoriteImageRow">
+    <resultMap id="FavoriteImageRowMap" type="com.blank.imagecloud.models.dto.other.favorite.FavoriteImageRow">
         <result column="image_id" property="imageId"/>
         <result column="image_name" property="imageName"/>
         <result column="favorited_at" property="favoritedAt"/>
@@ -49,5 +49,57 @@
         LEFT JOIN user_account u ON u.id = i.uploader_id AND u.status = 'ACTIVE' AND i.audit_status = 1
         WHERE f.user_id = #{userId}
         ORDER BY f.created_at DESC, f.id DESC
+    </select>
+
+    <!-- 指定上传者收到收藏总数：仅统计未删除的公开图片，收藏关系指向失效图片时不计入 -->
+    <select id="countReceivedFavorites" resultType="long">
+        SELECT COUNT(*)
+        FROM image_favorite f
+        JOIN image i ON i.id = f.image_id AND i.is_delete = 0 AND i.space_id IS NULL
+        WHERE i.uploader_id = #{uploaderId}
+    </select>
+
+    <!-- 指定上传者的收藏榜：按图片聚合收藏数，图片侧字段用于卡片展示 -->
+    <select id="selectUserFavoriteTop"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsImageRow">
+        SELECT i.id,
+               i.name,
+               i.thumbnail_object_key,
+               i.original_object_key,
+               COUNT(*) AS favorite_count
+        FROM image_favorite f
+        JOIN image i ON i.id = f.image_id AND i.is_delete = 0 AND i.space_id IS NULL
+        WHERE i.uploader_id = #{uploaderId}
+        GROUP BY i.id, i.name, i.thumbnail_object_key, i.original_object_key
+        ORDER BY favorite_count DESC, i.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 管理端公共图库有效收藏总数：仅统计仍存在且审核通过的公开图片 -->
+    <select id="countAdminGalleryFavorites" resultType="long">
+        SELECT COUNT(*)
+        FROM image_favorite f
+        JOIN image i ON i.id = f.image_id
+            AND i.is_delete = 0
+            AND i.space_id IS NULL
+            AND i.audit_status = 1
+    </select>
+
+    <!-- 管理端公共图库收藏榜：仅统计未删除且审核通过的公开图片 -->
+    <select id="selectAdminGalleryFavoriteTop"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsImageRow">
+        SELECT i.id,
+               i.name,
+               i.thumbnail_object_key,
+               i.original_object_key,
+               COUNT(*) AS favorite_count
+        FROM image_favorite f
+        JOIN image i ON i.id = f.image_id
+            AND i.is_delete = 0
+            AND i.space_id IS NULL
+            AND i.audit_status = 1
+        GROUP BY i.id, i.name, i.thumbnail_object_key, i.original_object_key
+        ORDER BY favorite_count DESC, i.id DESC
+        LIMIT #{limit}
     </select>
 </mapper>

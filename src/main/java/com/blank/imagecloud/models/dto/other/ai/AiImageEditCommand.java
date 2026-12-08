@@ -1,4 +1,4 @@
-package com.blank.imagecloud.models.dto.other;
+package com.blank.imagecloud.models.dto.other.ai;
 
 import com.blank.imagecloud.constant.AiEditFeature;
 import lombok.Getter;

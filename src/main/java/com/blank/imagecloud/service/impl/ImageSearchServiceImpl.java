@@ -16,7 +16,7 @@ import com.blank.imagecloud.config.RabbitMqConfig;
 import com.blank.imagecloud.constant.ImageConstant;
 import com.blank.imagecloud.mapper.ImageMapper;
 import com.blank.imagecloud.models.dto.image.ImageSearchRequest;
-import com.blank.imagecloud.models.dto.other.ImageSearchHits;
+import com.blank.imagecloud.models.dto.other.search.ImageSearchHits;
 import com.blank.imagecloud.models.entity.Image;
 import com.blank.imagecloud.service.ImageSearchService;
 import lombok.RequiredArgsConstructor;

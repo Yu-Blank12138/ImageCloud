@@ -1,4 +1,4 @@
-package com.blank.imagecloud.models.dto.other;
+package com.blank.imagecloud.models.dto.other.search;
 
 import lombok.Value;
 

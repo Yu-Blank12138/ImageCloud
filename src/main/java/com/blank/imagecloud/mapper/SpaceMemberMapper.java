@@ -1,7 +1,7 @@
 package com.blank.imagecloud.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.blank.imagecloud.models.dto.other.SpaceMemberRow;
+import com.blank.imagecloud.models.dto.other.space.SpaceMemberRow;
 import com.blank.imagecloud.models.entity.SpaceMember;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;

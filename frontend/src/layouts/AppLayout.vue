@@ -49,10 +49,10 @@ const vipExpiryText = computed(() => {
 })
 const groups = computed(() => [
   { title: '发现', links: [{ name: 'explore', label: '公共图库', icon: 'picture' }, { name: 'ai-studio', label: 'AI 改图', icon: 'spark' }] },
-  { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }, { name: 'my-favorites', label: '我的收藏', icon: 'bookmark' }, { name: 'image-upload', label: '上传图片', icon: 'picture' }] },
+  { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }, { name: 'my-favorites', label: '我的收藏', icon: 'bookmark' }, { name: 'my-analytics', label: '数据看板', icon: 'insight' }, { name: 'image-upload', label: '上传图片', icon: 'picture' }] },
   { title: '空间', links: [{ name: 'spaces', label: '我的空间', icon: 'team' }] },
   ...(user.value?.platformRole === 'ADMIN'
-    ? [{ title: '管理', links: [{ name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-spaces', label: '空间管理', icon: 'team' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
+    ? [{ title: '管理', links: [{ name: 'admin-analytics', label: '平台数据', icon: 'insight' }, { name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-spaces', label: '空间管理', icon: 'team' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
     : []),
 ])
 
@@ -863,6 +863,14 @@ function onProfileResultsScroll(event: Event) {
   border-top: 1.5px solid currentColor;
   border-left: 1.5px solid currentColor;
   transform: translateX(-50%) rotate(45deg);
+}
+
+/* 数据看板图标：三根递增柱形，与图库、收藏等图片类图标区分。 */
+.insight {
+  background:
+    linear-gradient(currentColor, currentColor) 0 100% / 3px 6px no-repeat,
+    linear-gradient(currentColor, currentColor) 7px 100% / 3px 11px no-repeat,
+    linear-gradient(currentColor, currentColor) 14px 100% / 3px 16px no-repeat;
 }
 
 .team {

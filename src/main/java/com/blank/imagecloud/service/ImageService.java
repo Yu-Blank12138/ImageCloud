@@ -12,7 +12,7 @@ import com.blank.imagecloud.models.vo.image.MyImagePageVo;
 import com.blank.imagecloud.models.dto.image.AdminImageAuditRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageQueryRequest;
 import com.blank.imagecloud.models.dto.image.AdminImageUpdateRequest;
-import com.blank.imagecloud.models.dto.other.ImageImportItem;
+import com.blank.imagecloud.models.dto.other.importer.ImageImportItem;
 import com.blank.imagecloud.models.dto.image.UserImageUpdateRequest;
 import com.blank.imagecloud.models.vo.image.AdminImagePageVo;
 import com.blank.imagecloud.models.vo.image.AdminImageVo;

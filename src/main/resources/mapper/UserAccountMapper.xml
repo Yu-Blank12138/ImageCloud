@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.UserAccountMapper">
+
+    <!-- 管理端用户概览：单次扫描全部未删除用户，同时统计周期内新增 -->
+    <select id="selectAdminAnalyticsOverview"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminUserOverviewRow">
+        SELECT COUNT(*) AS user_total,
+               COALESCE(SUM(created_at >= #{start}), 0) AS new_users
+        FROM user_account
+        WHERE is_delete = 0
+    </select>
+
+    <!-- 管理端平台角色分布 -->
+    <select id="selectAdminRoleDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT platform_role AS item_name,
+               COUNT(*) AS item_value
+        FROM user_account
+        WHERE is_delete = 0
+        GROUP BY platform_role
+        ORDER BY item_value DESC, platform_role
+    </select>
+
+    <!-- 管理端用户增长趋势：按数据库本地日期分组，走 (is_delete, created_at) 索引 -->
+    <select id="selectAdminUserTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminUserTrendRow">
+        SELECT DATE(created_at) AS stat_date,
+               COUNT(*) AS user_count
+        FROM user_account
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY DATE(created_at)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 管理端账号状态分布 -->
+    <select id="selectAdminUserStatusDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT status AS item_name,
+               COUNT(*) AS item_value
+        FROM user_account
+        WHERE is_delete = 0
+        GROUP BY status
+        ORDER BY item_value DESC, status
+    </select>
+
+</mapper>

@@ -1,9 +1,9 @@
 package com.blank.imagecloud.utils.manager.ai;
 
 import com.blank.imagecloud.constant.AiEditProvider;
-import com.blank.imagecloud.models.dto.other.AiEditPollResult;
-import com.blank.imagecloud.models.dto.other.AiEditSubmitResult;
-import com.blank.imagecloud.models.dto.other.AiImageEditCommand;
+import com.blank.imagecloud.models.dto.other.ai.AiEditPollResult;
+import com.blank.imagecloud.models.dto.other.ai.AiEditSubmitResult;
+import com.blank.imagecloud.models.dto.other.ai.AiImageEditCommand;
 
 /**
  * 图像编辑厂商适配接口。

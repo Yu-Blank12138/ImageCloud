@@ -5,7 +5,7 @@ import com.blank.imagecloud.common.CurrentUserContext;
 import com.blank.imagecloud.common.ResultUtil;
 import com.blank.imagecloud.constant.AiEditFeature;
 import com.blank.imagecloud.constant.PlatformRole;
-import com.blank.imagecloud.models.dto.other.AiEditRequest;
+import com.blank.imagecloud.models.dto.ai.AiEditRequest;
 import com.blank.imagecloud.models.vo.ai.AiEditQuotaVo;
 import com.blank.imagecloud.models.vo.ai.AiEditTaskVo;
 import com.blank.imagecloud.response.Response;

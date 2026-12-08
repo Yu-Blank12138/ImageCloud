@@ -27,6 +27,7 @@ const router = createRouter({
         { path: 'profile', name: 'profile', component: () => import('../views/ProfileView.vue'), meta: { title: '个人主页', section: '我的账号' } },
         { path: 'settings/account', name: 'account-settings', component: () => import('../views/AccountSettingsView.vue'), meta: { title: '账户设置', section: '我的账号' } },
         { path: 'workspace', name: 'workspace', component: () => import('../views/MyImagesView.vue'), meta: { title: '我的图库', section: '我的空间' } },
+        { path: 'analytics', name: 'my-analytics', component: () => import('../views/AnalyticsView.vue'), meta: { title: '数据看板', section: '我的空间' } },
         { path: 'favorites', name: 'my-favorites', component: () => import('../views/MyFavoritesView.vue'), meta: { title: '我的收藏', section: '我的空间' } },
         { path: 'explore', name: 'explore', component: () => import('../views/GalleryView.vue'), meta: { title: '公共图库', section: '发现' } },
         { path: 'ai', name: 'ai-studio', component: () => import('../views/AiStudioView.vue'), meta: { title: 'AI 改图', section: '发现' } },
@@ -49,6 +50,12 @@ const router = createRouter({
           component: () => import('../views/AdminSpacesView.vue'),
           meta: { title: '空间管理', section: '管理' },
         },
+        {
+          path: 'admin/analytics',
+          name: 'admin-analytics',
+          component: () => import('../views/AdminAnalyticsView.vue'),
+          meta: { title: '平台数据', section: '管理' },
+        },
       ],
     },
   ],
@@ -56,7 +63,7 @@ const router = createRouter({
 
 // 受保护页面先确认会话，管理接口仍会独立检查最新角色。
 router.beforeEach(async (to, from) => {
-  const adminPage = ['admin-users', 'admin-images', 'admin-audit', 'admin-spaces'].includes(String(to.name))
+  const adminPage = ['admin-users', 'admin-images', 'admin-audit', 'admin-spaces', 'admin-analytics'].includes(String(to.name))
   if (!to.meta.requiresAuth) return
   const status = await ensureSession()
   if (status === 'anonymous') return { name: 'login', query: { redirect: to.fullPath }, replace: true }

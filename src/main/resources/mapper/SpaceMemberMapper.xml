@@ -6,7 +6,7 @@
         空间成员列表：联表带出昵称与头像，所有者置顶，其余按加入时间升序。
         LEFT JOIN 保证账号已注销的成员仍保留占位行。
     -->
-    <select id="selectMemberRows" resultType="com.blank.imagecloud.models.dto.other.SpaceMemberRow">
+    <select id="selectMemberRows" resultType="com.blank.imagecloud.models.dto.other.space.SpaceMemberRow">
         SELECT m.user_id,
                u.display_name,
                u.avatar_url,

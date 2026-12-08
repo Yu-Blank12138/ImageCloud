@@ -1,14 +1,14 @@
-package com.blank.imagecloud.models.dto.other;
+package com.blank.imagecloud.models.dto.other.space;
 
 import lombok.Getter;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
 
-/** 空间列表查询行，包含所有者昵称、当前用户角色与成员数，仅用于内部组装。 */
+/** 管理员空间分页行，包含所有者账号与配额明细，仅用于内部组装。 */
 @Getter
 @Setter
-public class SpaceRow {
+public class AdminSpaceRow {
 
     /** 空间 ID。 */
     private Long id;
@@ -22,13 +22,22 @@ public class SpaceRow {
     /** 所有者用户 ID。 */
     private Long ownerId;
 
-    /** 所有者展示昵称，所有者账号已注销时为空。 */
+    /** 所有者展示昵称。 */
     private String ownerName;
 
-    /** 当前查询用户在该空间的角色。 */
-    private String myRole;
+    /** 所有者登录账号。 */
+    private String ownerAccount;
 
-    /** 生效容量上限，-1 表示不限。 */
+    /** 角色模板容量。 */
+    private Long baseCapacityBytes;
+
+    /** 扩展包累加容量。 */
+    private Long extraCapacityBytes;
+
+    /** 管理员容量覆盖值。 */
+    private Long capacityOverrideBytes;
+
+    /** 生效容量上限。 */
     private Long capacityLimitBytes;
 
     /** 已用容量。 */
@@ -42,4 +51,7 @@ public class SpaceRow {
 
     /** 创建时间。 */
     private LocalDateTime createdAt;
+
+    /** 最近更新时间。 */
+    private LocalDateTime updateTime;
 }

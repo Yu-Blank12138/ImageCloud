@@ -3,7 +3,7 @@ package com.blank.imagecloud.utils.manager;
 import com.blank.imagecloud.common.ThrowUtils;
 import com.blank.imagecloud.config.properties.UnsplashImportProperties;
 import com.blank.imagecloud.exception.ErrorCode;
-import com.blank.imagecloud.models.dto.other.UnsplashImageCandidate;
+import com.blank.imagecloud.models.dto.other.importer.UnsplashImageCandidate;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;

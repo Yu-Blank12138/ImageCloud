@@ -8,7 +8,7 @@ import com.blank.imagecloud.exception.ErrorCode;
 import com.blank.imagecloud.mapper.ImageFavoriteMapper;
 import com.blank.imagecloud.mapper.ImageMapper;
 import com.blank.imagecloud.models.dto.image.FavoriteQueryRequest;
-import com.blank.imagecloud.models.dto.other.FavoriteImageRow;
+import com.blank.imagecloud.models.dto.other.favorite.FavoriteImageRow;
 import com.blank.imagecloud.models.entity.Image;
 import com.blank.imagecloud.models.entity.ImageFavorite;
 import com.blank.imagecloud.models.vo.image.FavoriteImagePageVo;

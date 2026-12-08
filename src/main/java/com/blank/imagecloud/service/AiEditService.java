@@ -1,6 +1,6 @@
 package com.blank.imagecloud.service;
 
-import com.blank.imagecloud.models.dto.other.AiEditRequest;
+import com.blank.imagecloud.models.dto.ai.AiEditRequest;
 import com.blank.imagecloud.models.vo.ai.AiEditQuotaVo;
 import com.blank.imagecloud.models.vo.ai.AiEditTaskVo;
 

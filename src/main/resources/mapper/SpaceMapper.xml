@@ -72,7 +72,7 @@
         可访问空间：自己拥有的空间，以及被邀请加入的团队空间。
         my_role 对所有者固定为 OWNER，其余取成员表角色；成员数用子查询统计。
     -->
-    <select id="selectAccessibleSpaces" resultType="com.blank.imagecloud.models.dto.other.SpaceRow">
+    <select id="selectAccessibleSpaces" resultType="com.blank.imagecloud.models.dto.other.space.SpaceRow">
         SELECT s.id,
                s.name,
                s.space_type,
@@ -98,7 +98,7 @@
     </select>
 
     <!-- 管理员空间分页：联表所有者账号与昵称，名称使用 INSTR 做字面包含匹配 -->
-    <select id="selectAdminSpacePage" resultType="com.blank.imagecloud.models.dto.other.AdminSpaceRow">
+    <select id="selectAdminSpacePage" resultType="com.blank.imagecloud.models.dto.other.space.AdminSpaceRow">
         SELECT s.id,
                s.name,
                s.space_type,
@@ -127,6 +127,76 @@
             AND INSTR(s.name, #{query.name}) > 0
         </if>
         ORDER BY s.id DESC
+    </select>
+
+    <!-- 管理端空间概览：单次扫描全部未删除空间，汇总总数与已用容量 -->
+    <select id="selectAdminAnalyticsOverview"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminSpaceOverviewRow">
+        SELECT COUNT(*) AS space_total,
+               COALESCE(SUM(used_bytes), 0) AS used_bytes
+        FROM space
+        WHERE is_delete = 0
+    </select>
+
+    <!-- 管理端空间类型分布 -->
+    <select id="selectAdminSpaceTypeDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT space_type AS item_name,
+               COUNT(*) AS item_value
+        FROM space
+        WHERE is_delete = 0
+        GROUP BY space_type
+        ORDER BY item_value DESC, space_type
+    </select>
+
+    <!-- 管理端空间统计：有限容量空间的利用率与接近上限数量均排除 -1 不限容量 -->
+    <select id="selectAdminSpaceStats"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminSpaceStatsRow">
+        SELECT COUNT(*) AS space_total,
+               COALESCE(SUM(space_type = 'PERSONAL'), 0) AS personal_total,
+               COALESCE(SUM(space_type = 'TEAM'), 0) AS team_total,
+               COALESCE(SUM(used_bytes), 0) AS used_bytes,
+               COALESCE(SUM(CASE WHEN capacity_limit_bytes > 0 THEN capacity_limit_bytes ELSE 0 END), 0)
+                   AS capacity_bytes,
+               COALESCE(SUM(CASE WHEN capacity_limit_bytes > 0 THEN used_bytes ELSE 0 END), 0)
+                   AS limited_used_bytes,
+               COALESCE(SUM(capacity_limit_bytes &lt; 0), 0) AS unlimited_count,
+               COALESCE(SUM(image_count = 0), 0) AS empty_count,
+               COALESCE(SUM(capacity_limit_bytes > 0
+                            AND used_bytes >= capacity_limit_bytes * 0.8), 0) AS near_limit_count
+        FROM space
+        WHERE is_delete = 0
+    </select>
+
+    <!-- 管理端空间每日新建趋势 -->
+    <select id="selectAdminSpaceTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminSpaceTrendRow">
+        SELECT DATE(created_at) AS stat_date,
+               COUNT(*) AS space_count
+        FROM space
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY DATE(created_at)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 管理端空间用量排行：按已用容量倒序，成员数用子查询统计 -->
+    <select id="selectAdminSpaceRank"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminSpaceRankRow">
+        SELECT s.id,
+               s.name,
+               s.space_type,
+               u.display_name AS owner_name,
+               u.account AS owner_account,
+               s.used_bytes,
+               s.capacity_limit_bytes,
+               s.image_count,
+               (SELECT COUNT(*) FROM space_member m WHERE m.space_id = s.id) AS member_count
+        FROM space s
+        LEFT JOIN user_account u ON u.id = s.owner_id
+        WHERE s.is_delete = 0
+        ORDER BY s.used_bytes DESC, s.id DESC
+        LIMIT #{limit}
     </select>
 
 </mapper>

@@ -72,7 +72,7 @@
         色相距离与分页在应用层完成，避免数据库端排序无法命中索引。
     -->
     <select id="selectSpaceColorCandidates"
-            resultType="com.blank.imagecloud.models.dto.other.ImageColorRow">
+            resultType="com.blank.imagecloud.models.dto.other.image.ImageColorRow">
         SELECT id, main_color
         FROM image
         WHERE space_id = #{spaceId}
@@ -81,6 +81,317 @@
           AND main_color IS NOT NULL
         ORDER BY id DESC
         LIMIT #{limit}
+    </select>
+
+    <!-- 个人分析概览：单次扫描当前用户未删除图片，用布尔求和拆分公共图库、空间、审核状态与来源 -->
+    <select id="selectUserAnalyticsOverview"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.UserAnalyticsOverviewRow">
+        SELECT COUNT(*) AS total_images,
+               COALESCE(SUM(space_id IS NULL), 0) AS gallery_images,
+               COALESCE(SUM(space_id IS NOT NULL), 0) AS space_images,
+               COALESCE(SUM(file_size), 0) AS total_bytes,
+               COALESCE(SUM(audit_status = 1), 0) AS approved_count,
+               COALESCE(SUM(audit_status = 2), 0) AS rejected_count,
+               COALESCE(SUM(audit_status = 0), 0) AS pending_count,
+               COALESCE(SUM(source_url IS NOT NULL), 0) AS imported_count
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+    </select>
+
+    <!-- 个人上传趋势：按数据库本地日期分组，走 (uploader_id, is_delete, created_at) 索引 -->
+    <select id="selectUserUploadTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsTrendRow">
+        SELECT DATE(created_at) AS stat_date,
+               COUNT(*) AS upload_count,
+               COALESCE(SUM(file_size), 0) AS upload_bytes
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY DATE(created_at)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 个人分类分布：用 JSON_TABLE 展开分类数组，避免应用层拉取全量记录后统计 -->
+    <select id="selectUserCategoryDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT jt.category AS item_name,
+               COUNT(*) AS item_value
+        FROM image i
+        CROSS JOIN JSON_TABLE(i.categories, '$[*]' COLUMNS (category VARCHAR(16) PATH '$')) AS jt
+        WHERE i.uploader_id = #{userId}
+          AND i.is_delete = 0
+        GROUP BY jt.category
+        ORDER BY item_value DESC, jt.category
+    </select>
+
+    <!-- 个人格式分布 -->
+    <select id="selectUserFormatDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT format AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+        GROUP BY format
+        ORDER BY item_value DESC, format
+    </select>
+
+    <!-- 个人文件大小区间分布，区间边界与前端展示保持一致 -->
+    <select id="selectUserSizeDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT CASE
+                   WHEN file_size &lt; 1048576 THEN '小于 1 MB'
+                   WHEN file_size &lt; 5242880 THEN '1-5 MB'
+                   WHEN file_size &lt; 10485760 THEN '5-10 MB'
+                   ELSE '10 MB 及以上'
+               END AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+        GROUP BY item_name
+    </select>
+
+    <!-- 个人上传小时分布，缺失小时由服务层补零 -->
+    <select id="selectUserHourDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsBucketRow">
+        SELECT HOUR(created_at) AS bucket,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+        GROUP BY HOUR(created_at)
+    </select>
+
+    <!-- 个人上传星期分布，WEEKDAY 以周一为 0，缺失星期由服务层补零 -->
+    <select id="selectUserWeekdayDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsBucketRow">
+        SELECT WEEKDAY(created_at) AS bucket,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+        GROUP BY WEEKDAY(created_at)
+    </select>
+
+    <!-- 个人最近上传，按创建时间与 ID 倒序保证同秒记录顺序稳定 -->
+    <select id="selectUserRecentImages"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsImageRow">
+        SELECT id, name, thumbnail_object_key, original_object_key, created_at
+        FROM image
+        WHERE uploader_id = #{userId}
+          AND is_delete = 0
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 管理端图片概览：单次扫描全部未删除图片，公共图库口径为未归属空间且审核通过 -->
+    <select id="selectAdminAnalyticsOverview"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminAnalyticsOverviewRow">
+        SELECT COUNT(*) AS total_images,
+               COALESCE(SUM(space_id IS NULL AND audit_status = 1), 0) AS gallery_images,
+               COALESCE(SUM(space_id IS NULL AND audit_status = 0), 0) AS pending_count,
+               COALESCE(SUM(space_id IS NULL AND audit_status = 2), 0) AS rejected_count,
+               COALESCE(SUM(CASE WHEN space_id IS NULL THEN file_size ELSE 0 END), 0) AS gallery_bytes
+        FROM image
+        WHERE is_delete = 0
+    </select>
+
+    <!-- 管理端活跃上传用户：统计周期内有上传行为的去重用户，走 (is_delete, created_at) 索引 -->
+    <select id="countAdminActiveUploaders" resultType="long">
+        SELECT COUNT(DISTINCT uploader_id)
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+    </select>
+
+    <!-- 管理端上传趋势：按数据库本地日期分组，走 (is_delete, created_at) 索引 -->
+    <select id="selectAdminUploadTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsTrendRow">
+        SELECT DATE(created_at) AS stat_date,
+               COUNT(*) AS upload_count,
+               COALESCE(SUM(file_size), 0) AS upload_bytes
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY DATE(created_at)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 管理端公共图库概览：单次扫描未归属空间的未删除图片 -->
+    <select id="selectAdminGalleryOverview"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminGalleryOverviewRow">
+        SELECT COUNT(*) AS image_total,
+               COALESCE(SUM(audit_status = 1), 0) AS approved_count,
+               COALESCE(SUM(audit_status = 0), 0) AS pending_count,
+               COALESCE(SUM(audit_status = 2), 0) AS rejected_count,
+               COALESCE(SUM(file_size), 0) AS gallery_bytes,
+               AVG(CASE WHEN audit_time IS NOT NULL
+                        THEN TIMESTAMPDIFF(SECOND, created_at, audit_time) END) AS average_audit_seconds
+        FROM image
+        WHERE space_id IS NULL
+          AND is_delete = 0
+    </select>
+
+    <!-- 管理端公共图库每日新增，按创建时间分组 -->
+    <select id="selectAdminGalleryUploadTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminGalleryTrendRow">
+        SELECT DATE(created_at) AS stat_date,
+               COUNT(*) AS upload_count,
+               COALESCE(SUM(file_size), 0) AS upload_bytes
+        FROM image
+        WHERE space_id IS NULL
+          AND is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY DATE(created_at)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 管理端公共图库每日审核完成量，按审核时间分组 -->
+    <select id="selectAdminGalleryAuditTrend"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminGalleryTrendRow">
+        SELECT DATE(audit_time) AS stat_date,
+               COUNT(*) AS audit_count
+        FROM image
+        WHERE space_id IS NULL
+          AND is_delete = 0
+          AND audit_status IN (1, 2)
+          AND audit_time >= #{start}
+        GROUP BY DATE(audit_time)
+        ORDER BY stat_date
+    </select>
+
+    <!-- 管理端公共图库分类分布，用 JSON_TABLE 展开分类数组 -->
+    <select id="selectAdminGalleryCategoryDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT jt.category AS item_name,
+               COUNT(*) AS item_value
+        FROM image i
+        CROSS JOIN JSON_TABLE(i.categories, '$[*]' COLUMNS (category VARCHAR(16) PATH '$')) AS jt
+        WHERE i.space_id IS NULL
+          AND i.is_delete = 0
+        GROUP BY jt.category
+        ORDER BY item_value DESC, jt.category
+    </select>
+
+    <!-- 管理端公共图库格式分布 -->
+    <select id="selectAdminGalleryFormatDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT format AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE space_id IS NULL
+          AND is_delete = 0
+        GROUP BY format
+        ORDER BY item_value DESC, format
+    </select>
+
+    <!-- 管理端公共图库上传者排行，联表带出昵称与账号 -->
+    <select id="selectAdminGalleryUploaderTop"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminUploaderRankRow">
+        SELECT i.uploader_id,
+               u.display_name,
+               u.account,
+               COUNT(*) AS image_count
+        FROM image i
+        LEFT JOIN user_account u ON u.id = i.uploader_id
+        WHERE i.space_id IS NULL
+          AND i.is_delete = 0
+          AND i.created_at >= #{start}
+        GROUP BY i.uploader_id, u.display_name, u.account
+        ORDER BY image_count DESC, i.uploader_id
+        LIMIT #{limit}
+    </select>
+
+    <!-- 管理端上传行为汇总：周期内上传规模与平均尺寸 -->
+    <select id="selectAdminUploadSummary"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminUploadSummaryRow">
+        SELECT COUNT(*) AS upload_count,
+               COALESCE(SUM(file_size), 0) AS upload_bytes,
+               AVG(width) AS average_width,
+               AVG(height) AS average_height
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+    </select>
+
+    <!-- 管理端全平台上传者排行，不限制是否属于公共图库 -->
+    <select id="selectAdminUploaderTop"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AdminUploaderRankRow">
+        SELECT i.uploader_id,
+               u.display_name,
+               u.account,
+               COUNT(*) AS image_count
+        FROM image i
+        LEFT JOIN user_account u ON u.id = i.uploader_id
+        WHERE i.is_delete = 0
+          AND i.created_at >= #{start}
+        GROUP BY i.uploader_id, u.display_name, u.account
+        ORDER BY image_count DESC, i.uploader_id
+        LIMIT #{limit}
+    </select>
+
+    <!-- 管理端全平台上传小时分布，缺失小时由服务层补零 -->
+    <select id="selectAdminHourDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsBucketRow">
+        SELECT HOUR(created_at) AS bucket,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY HOUR(created_at)
+    </select>
+
+    <!-- 管理端全平台上传星期分布，WEEKDAY 以周一为 0 -->
+    <select id="selectAdminWeekdayDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsBucketRow">
+        SELECT WEEKDAY(created_at) AS bucket,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY WEEKDAY(created_at)
+    </select>
+
+    <!-- 管理端全平台上传来源分布：source_url 为空视为手动上传 -->
+    <select id="selectAdminSourceDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT CASE WHEN source_url IS NULL THEN '手动上传' ELSE '批量导入' END AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY item_name
+    </select>
+
+    <!-- 管理端全平台格式分布 -->
+    <select id="selectAdminFormatDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT format AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY format
+        ORDER BY item_value DESC, format
+    </select>
+
+    <!-- 管理端全平台文件大小区间分布，区间边界与前端展示保持一致 -->
+    <select id="selectAdminSizeDistribution"
+            resultType="com.blank.imagecloud.models.dto.other.analytics.AnalyticsDistributionRow">
+        SELECT CASE
+                   WHEN file_size &lt; 1048576 THEN '小于 1 MB'
+                   WHEN file_size &lt; 5242880 THEN '1-5 MB'
+                   WHEN file_size &lt; 10485760 THEN '5-10 MB'
+                   ELSE '10 MB 及以上'
+               END AS item_name,
+               COUNT(*) AS item_value
+        FROM image
+        WHERE is_delete = 0
+          AND created_at >= #{start}
+        GROUP BY item_name
     </select>
 
 </mapper>
