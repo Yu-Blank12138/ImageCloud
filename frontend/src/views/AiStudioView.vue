@@ -7,8 +7,8 @@ import AiMaskEditor from '../components/AiMaskEditor.vue'
 import {
   cancelAiTask,
   fetchAiQuota,
+  fetchAiTask,
   prepareAiImage,
-  streamAiTask,
   submitAiEdit,
   type AiEditFeature,
   type AiEditQuota,
@@ -37,7 +37,9 @@ const brush = ref(1)
 const task = ref<AiEditTask | null>(null)
 const view = ref<'source' | 'result'>('source')
 const maskEditor = ref<InstanceType<typeof AiMaskEditor> | null>(null)
-let streamController: AbortController | undefined
+let pollTimer: number | undefined
+// 每次停止轮询自增，用于丢弃已经发出的请求返回结果，避免离开页面后继续写状态。
+let pollGeneration = 0
 let objectUrl: string | undefined
 
 const available = computed(() => quota.value?.available === true)
@@ -143,25 +145,45 @@ async function generate() {
   }
 }
 
-/** 建立 SSE 订阅，任务结束时自动断开；失败时给出提示而不是反复重连。 */
+/** 轮询任务状态，进入终态后停止；单次失败只提示，不影响下一轮。 */
 function subscribe(id: string) {
   if (!session) return
-  streamController?.abort()
-  const controller = new AbortController()
-  streamController = controller
-  void streamAiTask(session.accessToken, id, next => {
-    task.value = next
-    if (next.status === 'SUCCEEDED') {
-      view.value = 'result'
-      void loadQuota()
-    } else if (next.status === 'FAILED' || next.status === 'CANCELED') {
-      void loadQuota()
-    }
-  }, controller.signal).catch(failure => {
-    if (!controller.signal.aborted) {
+  stopPolling()
+  const token = session.accessToken
+  const generation = pollGeneration
+  const tick = async () => {
+    pollTimer = undefined
+    if (generation !== pollGeneration) return
+    try {
+      const next = await fetchAiTask(token, id)
+      if (generation !== pollGeneration) return
+      task.value = next
+      if (next.status === 'SUCCEEDED') {
+        view.value = 'result'
+        void loadQuota()
+        return
+      }
+      if (next.status === 'FAILED' || next.status === 'CANCELED') {
+        void loadQuota()
+        return
+      }
+    } catch (failure) {
+      if (generation !== pollGeneration) return
       error.value = messageOf(failure)
     }
-  })
+    if (generation !== pollGeneration) return
+    pollTimer = window.setTimeout(tick, 1500)
+  }
+  void tick()
+}
+
+/** 停止轮询并让已发出的请求结果失效。 */
+function stopPolling() {
+  pollGeneration += 1
+  if (pollTimer !== undefined) {
+    window.clearTimeout(pollTimer)
+    pollTimer = undefined
+  }
 }
 
 /** 取消进行中的任务。 */
@@ -170,7 +192,7 @@ async function cancel() {
   canceling.value = true
   try {
     await cancelAiTask(session.accessToken, task.value.id)
-    streamController?.abort()
+    stopPolling()
     task.value = { ...task.value, status: 'CANCELED' }
     void loadQuota()
   } catch (failure) {
@@ -192,7 +214,7 @@ function restart() {
 /** 更换图片，释放全部本地对象。 */
 function reset() {
   if (processing.value || submitting.value) return
-  streamController?.abort()
+  stopPolling()
   task.value = null
   error.value = ''
   prompt.value = ''
@@ -201,7 +223,7 @@ function reset() {
 }
 
 onBeforeUnmount(() => {
-  streamController?.abort()
+  stopPolling()
   releaseSource()
 })
 </script>

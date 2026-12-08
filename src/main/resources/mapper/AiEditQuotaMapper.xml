@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.AiEditQuotaMapper">
+
+    <!-- 幂等建行：唯一键冲突时直接忽略，不影响后续条件更新。 -->
+    <insert id="insertIfAbsent">
+        INSERT IGNORE INTO ai_edit_quota (user_id, period, used_points)
+        VALUES (#{userId}, #{period}, 0)
+    </insert>
+
+    <!-- 原子扣减：把额度判断与写入合成一条语句，避免并发提交时超额。 -->
+    <update id="tryDeduct">
+        UPDATE ai_edit_quota
+        SET used_points = used_points + #{cost}, edit_time = CURRENT_TIMESTAMP
+        WHERE user_id = #{userId}
+          AND period = #{period}
+          AND used_points + #{cost} &lt;= #{limit}
+    </update>
+
+    <!-- 返还失败或取消任务的点数，条件保证余额不会被扣成负数。 -->
+    <update id="refund">
+        UPDATE ai_edit_quota
+        SET used_points = used_points - #{cost}, edit_time = CURRENT_TIMESTAMP
+        WHERE user_id = #{userId}
+          AND period = #{period}
+          AND used_points &gt;= #{cost}
+    </update>
+
+    <select id="selectUsedPoints" resultType="java.lang.Integer">
+        SELECT used_points
+        FROM ai_edit_quota
+        WHERE user_id = #{userId} AND period = #{period}
+    </select>
+</mapper>

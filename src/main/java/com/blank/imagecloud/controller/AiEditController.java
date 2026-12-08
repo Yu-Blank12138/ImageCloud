@@ -28,7 +28,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 提供 AI 改图的任务提交、状态查询、取消与额度查询接口。
@@ -106,22 +105,6 @@ public class AiEditController {
         AiEditTaskVo task = aiEditService.getTask(CurrentUserContext.requireUserId(), id);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResultUtil.ok(task);
-    }
-
-    /**
-     * 以 SSE 订阅任务进度，状态变化时推送一次，任务结束后连接自动关闭。
-     *
-     * @param id 任务 ID
-     * @return SSE 连接
-     */
-    @GetMapping(value = "/tasks/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    @Operation(summary = "订阅 AI 改图任务进度",
-            description = "连接建立后先推送当前状态，随后每次状态变化推送一次，任务结束自动关闭。",
-            security = @SecurityRequirement(name = AuthController.BEARER_AUTH_SCHEME))
-    @ApiResponse(responseCode = "200", description = "事件流，data 为任务状态 JSON。")
-    public SseEmitter streamTask(
-            @Parameter(description = "任务 ID", example = "1") @PathVariable("id") Long id) {
-        return aiEditService.streamTask(CurrentUserContext.requireUserId(), id);
     }
 
     /**

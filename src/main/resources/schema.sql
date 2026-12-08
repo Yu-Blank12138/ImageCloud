@@ -208,7 +208,10 @@ CREATE TABLE ai_edit_task (
     mask_object_key VARCHAR(512) DEFAULT NULL COMMENT '涂抹图临时对象键，仅局部消除使用',
     result_object_key VARCHAR(512) DEFAULT NULL COMMENT '结果图临时对象键',
     prompt VARCHAR(800) DEFAULT NULL COMMENT '提示词或参数摘要',
-    points_cost INT NOT NULL DEFAULT 0 COMMENT '预扣点数，失败或取消不计入月度用量',
+    expand_direction VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        DEFAULT NULL COMMENT '扩图方向，ALL、HORIZONTAL 或 VERTICAL，非扩图功能为空',
+    expand_scale DOUBLE DEFAULT NULL COMMENT '扩图比例，1.05 到 2.0，非扩图功能为空',
+    points_cost INT NOT NULL DEFAULT 0 COMMENT '预扣点数，失败或取消时按该值返还，成功后不再变动',
     provider_task_id VARCHAR(128) DEFAULT NULL COMMENT '厂商异步任务 ID',
     error_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL COMMENT '失败错误码',
     error_message VARCHAR(512) DEFAULT NULL COMMENT '失败原因',
@@ -218,11 +221,31 @@ CREATE TABLE ai_edit_task (
     edit_time DATETIME DEFAULT (created_at) COMMENT '最近一次编辑时间，初始为创建时间，秒精度',
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+    -- 进行中任务的用户标识，终态为 NULL，用于唯一索引限制同一用户同时只有一个任务。
+    active_user_key BIGINT GENERATED ALWAYS AS (
+        CASE WHEN status IN ('PENDING', 'RUNNING') THEN user_id ELSE NULL END
+    ) STORED COMMENT '进行中任务的用户标识，仅用于同一用户单任务唯一约束',
 
     PRIMARY KEY (id),
     KEY idx_ai_edit_task_user (user_id, created_at),
     KEY idx_ai_edit_task_status (status, created_at),
+    UNIQUE KEY uk_ai_edit_active_user (active_user_key),
     CONSTRAINT chk_ai_edit_feature CHECK (feature IN ('EXPAND', 'MATTING', 'INPAINT')),
     CONSTRAINT chk_ai_edit_status CHECK (status IN ('PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELED')),
     CONSTRAINT chk_ai_edit_points CHECK (points_cost >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI 改图任务';
+
+-- AI 改图额度余额；按用户与账期记录已用点数，扣减采用原子条件更新，每日对账修复漂移。
+CREATE TABLE ai_edit_quota (
+    user_id BIGINT NOT NULL COMMENT '用户 ID',
+    period CHAR(7) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '账期，格式 yyyy-MM',
+    used_points INT NOT NULL DEFAULT 0 COMMENT '本账期已占用点数，失败与取消的任务会返还',
+    edit_time DATETIME DEFAULT NULL COMMENT '最近一次编辑时间，由扣减或返还语句显式设置，秒精度',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (user_id, period),
+    KEY idx_ai_edit_quota_period (period),
+    CONSTRAINT chk_ai_edit_quota_used CHECK (used_points >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI 改图额度余额';

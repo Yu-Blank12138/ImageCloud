@@ -3,7 +3,6 @@ package com.blank.imagecloud.service;
 import com.blank.imagecloud.models.dto.other.AiEditRequest;
 import com.blank.imagecloud.models.vo.ai.AiEditQuotaVo;
 import com.blank.imagecloud.models.vo.ai.AiEditTaskVo;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 定义 AI 改图的任务提交、状态查询、取消与额度查询操作。
@@ -30,15 +29,6 @@ public interface AiEditService {
     AiEditTaskVo getTask(Long userId, Long taskId);
 
     /**
-     * 订阅任务进度，状态变化时通过 SSE 推送，任务结束时自动关闭连接。
-     *
-     * @param userId 当前登录用户 ID
-     * @param taskId 任务 ID
-     * @return SSE 连接
-     */
-    SseEmitter streamTask(Long userId, Long taskId);
-
-    /**
      * 取消进行中的任务，失败与取消的任务不计入月度点数。
      *
      * @param userId 当前登录用户 ID
@@ -53,4 +43,23 @@ public interface AiEditService {
      * @return 额度信息
      */
     AiEditQuotaVo getQuota(Long userId);
+
+    /**
+     * 消费任务分发消息：抢占排队任务并提交厂商。
+     * 重复投递时任务可能已不在排队状态，直接跳过。
+     *
+     * @param taskId 任务 ID
+     */
+    void dispatchTask(Long taskId);
+
+    /**
+     * 轮询进行中的任务，每次只查询一次厂商，未完成留到下一轮。
+     * 多实例部署时通过 Redis 锁保证同一时刻只有一个实例执行。
+     */
+    void pollRunningTasks();
+
+    /**
+     * 低频扫描长期排队的任务，兜底消息丢失，重新投递或直接提交。
+     */
+    void sweepPendingTasks();
 }

@@ -74,7 +74,20 @@ public class AiEditTask {
     private String prompt;
 
     /**
-     * 提交时预扣的点数；任务失败或取消后不再计入月度用量。
+     * 扩图方向，取值 ALL、HORIZONTAL、VERTICAL，非扩图功能为空。
+     * 落库保存是为了让定时调度不依赖原始请求对象。
+     */
+    @TableField("expand_direction")
+    private String expandDirection;
+
+    /**
+     * 扩图比例，范围 1.05 到 2.0，非扩图功能为空。
+     */
+    @TableField("expand_scale")
+    private Double expandScale;
+
+    /**
+     * 提交时预扣的点数；失败或取消时按该值返还，成功后不再变动。
      */
     @TableField("points_cost")
     private Integer pointsCost;

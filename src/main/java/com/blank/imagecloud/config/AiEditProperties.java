@@ -27,14 +27,11 @@ public class AiEditProperties {
     /** 万相通用图像编辑模型名称。 */
     private String imageEditModel = "wanx2.1-imageedit";
 
-    /** 轮询厂商异步任务的间隔。 */
-    private Duration pollInterval = Duration.ofSeconds(3);
-
     /** 单个任务的总体超时时间，超时后标记失败并释放点数。 */
     private Duration taskTimeout = Duration.ofSeconds(120);
 
     /** VIP 每月可用点数。 */
-    private int vipMonthlyPoints = 100;
+    private int vipMonthlyPoints = 1000;
 
     /** 扩图单次消耗点数。 */
     private int expandPoints = 10;

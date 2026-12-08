@@ -129,8 +129,12 @@ imagecloud:
     dashscope-api-key: "${IMAGECLOUD_AI_DASHSCOPE_API_KEY:}"
     dashscope-base-url: "${IMAGECLOUD_AI_DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}"
     image-edit-model: "${IMAGECLOUD_AI_IMAGE_EDIT_MODEL:wanx2.1-imageedit}"
-    # 厂商异步任务的轮询间隔与单个任务总超时。
-    poll-interval: "3s"
+    # 任务提交通过 RabbitMQ 分发；保留低频扫描兜底消息丢失。
+    mq-enabled: true
+    # 进行中任务的轮询间隔，单个任务超过总超时即判定失败并返还点数。
+    poll-interval: "2s"
+    # 排队任务的兜底扫描间隔与豁免时间，避免刚投递的消息被重复处理。
+    pending-sweep-interval: "60s"
     task-timeout: "120s"
     # VIP 每月点数，各功能单次消耗，管理员不受额度限制。
     vip-monthly-points: 100

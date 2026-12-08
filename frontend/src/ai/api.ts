@@ -101,60 +101,6 @@ export async function fetchAiTask(token: string, id: string, signal?: AbortSigna
 }
 
 /**
- * 订阅任务进度，后端在状态变化时推送，任务结束后连接自动关闭。
- *
- * @param token 访问令牌
- * @param id 任务 ID
- * @param onTask 收到新状态时的回调
- * @param signal 用于取消订阅的中止信号
- */
-export async function streamAiTask(token: string, id: string, onTask: (task: AiEditTask) => void,
-                                   signal: AbortSignal) {
-  const response = await fetch(`/api/ai/tasks/${encodeURIComponent(id)}/events`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
-    cache: 'no-store',
-    signal,
-  }).catch(() => {
-    throw new Error('无法连接服务器，请稍后重试。')
-  })
-
-  const contentType = response.headers.get('Content-Type') ?? ''
-  // 鉴权和任务归属校验失败时会返回普通 JSON，需要单独解析。
-  if (!response.ok || contentType.includes('application/json') || !response.body) {
-    const result = (await response.json().catch(() => null)) as { code?: number; message?: string } | null
-    const code = result?.code
-    throw new ApiError(code, (code != null ? aiEditMessages[code] : undefined)
-      ?? result?.message ?? '订阅任务进度失败，请稍后重试。')
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    buffer = buffer.replace(/\r\n/g, '\n')
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const frame = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      const data = frame.split('\n')
-        .filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart())
-      if (data.length) {
-        const task = JSON.parse(data.join('\n')) as AiEditTask
-        onTask(task)
-        if (task.status === 'SUCCEEDED' || task.status === 'FAILED' || task.status === 'CANCELED') {
-          return
-        }
-      }
-      boundary = buffer.indexOf('\n\n')
-    }
-  }
-}
-
-/**
  * 取消进行中的任务。
  *
  * @param token 访问令牌

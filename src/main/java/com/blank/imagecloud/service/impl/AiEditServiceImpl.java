@@ -1,8 +1,10 @@
 package com.blank.imagecloud.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.blank.imagecloud.common.ThrowUtils;
 import com.blank.imagecloud.config.AiEditProperties;
+import com.blank.imagecloud.config.AiTaskQueueConfig;
 import com.blank.imagecloud.constant.AiEditConstant;
 import com.blank.imagecloud.constant.AiEditFeature;
 import com.blank.imagecloud.constant.AiEditProvider;
@@ -10,6 +12,7 @@ import com.blank.imagecloud.constant.AiEditTaskStatus;
 import com.blank.imagecloud.constant.UserConstant;
 import com.blank.imagecloud.exception.BusinessException;
 import com.blank.imagecloud.exception.ErrorCode;
+import com.blank.imagecloud.mapper.AiEditQuotaMapper;
 import com.blank.imagecloud.mapper.AiEditTaskMapper;
 import com.blank.imagecloud.models.dto.other.AiEditPollResult;
 import com.blank.imagecloud.models.dto.other.AiEditRequest;
@@ -26,15 +29,17 @@ import com.blank.imagecloud.utils.CosUtil;
 import com.blank.imagecloud.utils.TextUtils;
 import com.blank.imagecloud.utils.manager.ai.AiImageEditProvider;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.task.TaskExecutor;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -45,6 +50,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -55,7 +61,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -76,8 +81,26 @@ public class AiEditServiceImpl implements AiEditService {
     /** 单张图片大小上限，与项目上传限制保持一致。 */
     private static final long MAX_UPLOAD_SIZE = 10L * 1024 * 1024;
 
-    /** SSE 订阅的超时时间，覆盖模型最长生成耗时。 */
-    private static final long SUBSCRIBE_TIMEOUT_MS = 180_000L;
+    /** 额度账期格式，按月统计。 */
+    private static final DateTimeFormatter PERIOD_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM");
+
+    /** 单次调度最多启动的排队任务数，避免一轮占用过久。 */
+    private static final int DISPATCH_BATCH_SIZE = 5;
+
+    /** 单次调度最多轮询的进行中任务数。 */
+    private static final int POLL_BATCH_SIZE = 20;
+
+    /** 扩图比例的默认值。 */
+    private static final double DEFAULT_EXPAND_SCALE = 1.25;
+
+    /** 轮询进行中任务的分布式锁键，保证多实例下只有一个实例调用厂商。 */
+    private static final String POLL_LOCK_KEY = "imagecloud:ai:poll-lock";
+
+    /** 轮询锁的过期时间，需略大于单轮轮询耗时。 */
+    private static final Duration POLL_LOCK_TTL = Duration.ofSeconds(10);
+
+    /** 排队任务超过该时长仍未被消费时，由低频扫描兜底提交。 */
+    private static final Duration PENDING_SWEEP_DELAY = Duration.ofSeconds(15);
 
     /** 扩图方向：四周。 */
     private static final String DIRECTION_ALL = "ALL";
@@ -89,41 +112,45 @@ public class AiEditServiceImpl implements AiEditService {
     private static final String DIRECTION_VERTICAL = "VERTICAL";
 
     private final AiEditTaskMapper aiEditTaskMapper;
+    private final AiEditQuotaMapper aiEditQuotaMapper;
     private final CosUtil cosUtil;
     private final AiEditProperties properties;
     private final Map<AiEditProvider, AiImageEditProvider> providers;
     private final UserService userService;
-    private final TaskExecutor taskExecutor;
+    private final TransactionTemplate transactionTemplate;
+    private final RabbitTemplate rabbitTemplate;
+    private final StringRedisTemplate redisTemplate;
 
     /**
-     * 按任务 ID 保存当前的 SSE 订阅者，状态变化时直接推送。
-     * 仅在单实例部署下有效，多实例部署需要改为广播机制。
-     */
-    private final Map<Long, Set<SseEmitter>> subscribers = new ConcurrentHashMap<>();
-
-    /**
-     * 注入任务访问器、存储工具、配置、厂商实现与线程池。
+     * 注入任务访问器、存储工具、配置、厂商实现与事务模板。
      *
      * @param aiEditTaskMapper AI 改图任务数据访问接口
+     * @param aiEditQuotaMapper AI 改图额度余额数据访问接口
      * @param cosUtil COS 通用对象操作
      * @param properties AI 改图配置
      * @param providerList 已注册的厂商实现
      * @param userService 用户服务，用于判断管理员与 VIP 状态
-     * @param taskExecutor 用于异步执行任务的应用线程池
+     * @param transactionManager 事务管理器，用于把扣减额度与状态流转包在同一个事务内
      */
     public AiEditServiceImpl(AiEditTaskMapper aiEditTaskMapper,
+                             AiEditQuotaMapper aiEditQuotaMapper,
                              CosUtil cosUtil,
                              AiEditProperties properties,
                              List<AiImageEditProvider> providerList,
                              UserService userService,
-                             @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor) {
+                             PlatformTransactionManager transactionManager,
+                             RabbitTemplate rabbitTemplate,
+                             StringRedisTemplate redisTemplate) {
         this.aiEditTaskMapper = aiEditTaskMapper;
+        this.aiEditQuotaMapper = aiEditQuotaMapper;
         this.cosUtil = cosUtil;
         this.properties = properties;
         this.providers = providerList.stream()
                 .collect(Collectors.toMap(AiImageEditProvider::type, provider -> provider));
         this.userService = userService;
-        this.taskExecutor = taskExecutor;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.rabbitTemplate = rabbitTemplate;
+        this.redisTemplate = redisTemplate;
     }
 
     @Override
@@ -135,27 +162,30 @@ public class AiEditServiceImpl implements AiEditService {
         if (feature == AiEditFeature.INPAINT) {
             validateFile(request.getMask(), "请先涂抹需要消除的区域");
         }
+        // 扩图参数只做校验，放在扣减额度之前，避免非法参数占用点数。
+        if (feature == AiEditFeature.EXPAND) {
+            validateExpand(request);
+        }
 
         UserAccount account = userService.findAccountForAuthentication(userId);
         ThrowUtils.throwIf(account == null, ErrorCode.INVALID_ACCESS_TOKEN);
         boolean admin = UserConstant.ROLE_ADMIN.equals(account.getPlatformRole());
-        int cost = properties.pointsOf(feature);
-        if (!admin) {
-            int used = aiEditTaskMapper.sumMonthlyPoints(userId, monthStart());
-            ThrowUtils.throwIf(used + cost > properties.getVipMonthlyPoints(),
-                    ErrorCode.AI_EDIT_QUOTA_EXCEEDED,
-                    "本月 AI 改图额度不足，共 " + properties.getVipMonthlyPoints() + " 点，已用 " + used + " 点");
-        }
+        // 并发预检用于快速失败，最终由任务表的唯一索引兜底。
         ThrowUtils.throwIf(aiEditTaskMapper.countActiveTasks(userId) > 0,
                 ErrorCode.AI_EDIT_TASK_CONFLICT);
+        // 管理员不消耗额度，任务点数记为 0，返还与统计都会自动跳过。
+        int cost = admin ? 0 : properties.pointsOf(feature);
+        // 只读预检减少额度不足时的临时对象上传，最终以事务内的原子扣减为准。
+        if (!admin && usedPointsOf(userId) + cost > properties.getVipMonthlyPoints()) {
+            ThrowUtils.throwException(ErrorCode.AI_EDIT_QUOTA_EXCEEDED, quotaMessage(userId));
+        }
 
+        // 上传属于网络 IO，放在事务外；失败时尚未扣减额度。
         String inputObjectKey = uploadTemporary(request.getFile(), AiEditConstant.INPUT_PREFIX);
         String maskObjectKey = feature == AiEditFeature.INPAINT
                 ? uploadTemporary(request.getMask(), AiEditConstant.MASK_PREFIX) : null;
         String prompt = resolvePrompt(feature, request.getPrompt());
-        if (feature == AiEditFeature.EXPAND) {
-            validateExpand(request);
-        }
+        String period = currentPeriod();
 
         AiEditTask task = new AiEditTask();
         task.setUserId(userId);
@@ -166,15 +196,25 @@ public class AiEditServiceImpl implements AiEditService {
         task.setMaskObjectKey(maskObjectKey);
         task.setPrompt(prompt);
         task.setPointsCost(cost);
-        aiEditTaskMapper.insert(task);
-
-        try {
-            taskExecutor.execute(() -> executeTask(task.getId(), request));
-        } catch (RuntimeException exception) {
-            log.error("Failed to schedule AI edit task, taskId={}", task.getId(), exception);
-            markFailed(task.getId(), "SCHEDULE_FAILED", "AI 改图队列繁忙，请稍后重试");
-            ThrowUtils.throwException(ErrorCode.AI_EDIT_PROVIDER_ERROR, "AI 改图队列繁忙，请稍后重试");
+        if (feature == AiEditFeature.EXPAND) {
+            // 扩图参数落库，定时调度不依赖原始请求对象。
+            task.setExpandDirection(normalizeDirection(request));
+            task.setExpandScale(normalizeScale(request));
         }
+        try {
+            // 扣减额度与插入任务同事务，避免出现扣了点却没有任务的情况。
+            transactionTemplate.executeWithoutResult(status -> {
+                if (!admin) {
+                    deductQuota(userId, period, cost);
+                }
+                aiEditTaskMapper.insert(task);
+            });
+        } catch (DuplicateKeyException exception) {
+            // 并发提交被唯一索引拦截时事务已回滚，额度不会重复扣减。
+            ThrowUtils.throwException(ErrorCode.AI_EDIT_TASK_CONFLICT, "已有进行中的任务，请等待完成");
+        }
+        // 事务已提交，再投递分发消息；投递失败由低频扫描兜底。
+        publishDispatchMessage(task.getId());
         log.info("AI edit task submitted, taskId={}, userId={}, feature={}, points={}",
                 task.getId(), userId, feature, cost);
         return toVo(aiEditTaskMapper.selectById(task.getId()));
@@ -187,94 +227,20 @@ public class AiEditServiceImpl implements AiEditService {
     }
 
     @Override
-    public SseEmitter streamTask(Long userId, Long taskId) {
-        AiEditTask task = requireOwnedTask(userId, taskId);
-        SseEmitter emitter = new SseEmitter(SUBSCRIBE_TIMEOUT_MS);
-        Set<SseEmitter> emitters = subscribers.computeIfAbsent(taskId, key -> ConcurrentHashMap.newKeySet());
-        emitters.add(emitter);
-        Runnable remove = () -> {
-            emitters.remove(emitter);
-            if (emitters.isEmpty()) {
-                subscribers.remove(taskId);
-            }
-        };
-        emitter.onCompletion(remove);
-        emitter.onTimeout(remove);
-        emitter.onError(error -> remove.run());
-        // 连接建立时先推送当前状态，避免任务在订阅前就已结束导致前端一直等待。
-        safeSend(emitter, toVo(task));
-        if (isFinished(task.getStatus())) {
-            emitter.complete();
-        }
-        return emitter;
-    }
-
-    /**
-     * 把任务的最新状态推送给所有订阅者，任务结束时关闭连接。
-     *
-     * @param taskId 任务 ID
-     */
-    private void publish(Long taskId) {
-        Set<SseEmitter> emitters = subscribers.get(taskId);
-        if (emitters == null) {
-            return;
-        }
-        AiEditTask task = aiEditTaskMapper.selectById(taskId);
-        if (task == null) {
-            return;
-        }
-        AiEditTaskVo vo = toVo(task);
-        boolean finished = isFinished(task.getStatus());
-        for (SseEmitter emitter : emitters) {
-            if (!safeSend(emitter, vo) || finished) {
-                emitter.complete();
-            }
-        }
-        if (finished) {
-            subscribers.remove(taskId);
-        }
-    }
-
-    /**
-     * 推送一次任务状态，客户端已断开时返回 false 而不抛出异常。
-     *
-     * @param emitter SSE 连接
-     * @param vo 任务状态
-     * @return 是否推送成功
-     */
-    private boolean safeSend(SseEmitter emitter, AiEditTaskVo vo) {
-        try {
-            emitter.send(SseEmitter.event().name("task").data(vo, MediaType.APPLICATION_JSON));
-            return true;
-        } catch (IOException | IllegalStateException exception) {
-            return false;
-        }
-    }
-
-    /**
-     * 判断任务是否已经结束。
-     *
-     * @param status 任务状态
-     * @return 成功、失败或已取消时返回 true
-     */
-    private boolean isFinished(String status) {
-        return AiEditTaskStatus.SUCCEEDED.name().equals(status)
-                || AiEditTaskStatus.FAILED.name().equals(status)
-                || AiEditTaskStatus.CANCELED.name().equals(status);
-    }
-
-    @Override
     public void cancel(Long userId, Long taskId) {
-        requireOwnedTask(userId, taskId);
-        int rows = aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
-                .eq(AiEditTask::getId, taskId)
-                .eq(AiEditTask::getUserId, userId)
-                .in(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name(), AiEditTaskStatus.RUNNING.name())
-                .set(AiEditTask::getStatus, AiEditTaskStatus.CANCELED.name())
-                .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
-        ThrowUtils.throwIf(rows == 0, ErrorCode.CONFLICT, "任务已结束，无法取消");
+        AiEditTask task = requireOwnedTask(userId, taskId);
+        transactionTemplate.executeWithoutResult(status -> {
+            int rows = aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
+                    .eq(AiEditTask::getId, taskId)
+                    .eq(AiEditTask::getUserId, userId)
+                    .in(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name(), AiEditTaskStatus.RUNNING.name())
+                    .set(AiEditTask::getStatus, AiEditTaskStatus.CANCELED.name())
+                    .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
+            ThrowUtils.throwIf(rows == 0, ErrorCode.CONFLICT, "任务已结束，无法取消");
+            // 状态变更与返还同事务，任一步失败一起回滚，避免取消成功却没退点数。
+            refundQuotaForTask(task);
+        });
         log.info("AI edit task canceled, taskId={}, userId={}", taskId, userId);
-        publish(taskId);
     }
 
     @Override
@@ -289,7 +255,7 @@ public class AiEditServiceImpl implements AiEditService {
         AiEditQuotaVo vo = new AiEditQuotaVo();
         vo.setAvailable(admin || vip);
         int limit = admin || vip ? properties.getVipMonthlyPoints() : 0;
-        int used = admin ? 0 : aiEditTaskMapper.sumMonthlyPoints(userId, monthStart());
+        int used = admin ? 0 : usedPointsOf(userId);
         vo.setMonthlyPoints(limit);
         vo.setUsedPoints(used);
         vo.setRemainingPoints(admin ? -1 : Math.max(0, limit - used));
@@ -297,98 +263,184 @@ public class AiEditServiceImpl implements AiEditService {
         return vo;
     }
 
-    /**
-     * 在后台线程执行任务：提交厂商、按需轮询、转存结果并更新状态。
-     *
-     * @param taskId 任务 ID
-     * @param request 原始请求，携带扩图比例等纯内存参数
-     */
-    private void executeTask(Long taskId, AiEditRequest request) {
+    @Override
+    public void dispatchTask(Long taskId) {
         AiEditTask task = aiEditTaskMapper.selectById(taskId);
         if (task == null || !AiEditTaskStatus.PENDING.name().equals(task.getStatus())) {
+            // 重复投递或已被其他实例抢占，直接忽略。
             return;
         }
+        startTask(task);
+    }
+
+    @Override
+    public void pollRunningTasks() {
+        String token = UUID.randomUUID().toString();
+        // 多实例下只允许一个实例轮询，避免重复调用厂商；单实例同样安全。
+        Boolean acquired = redisTemplate.opsForValue()
+                .setIfAbsent(POLL_LOCK_KEY, token, POLL_LOCK_TTL);
+        if (!Boolean.TRUE.equals(acquired)) {
+            return;
+        }
+        try {
+            List<AiEditTask> running = aiEditTaskMapper.selectList(new LambdaQueryWrapper<AiEditTask>()
+                    .eq(AiEditTask::getStatus, AiEditTaskStatus.RUNNING.name())
+                    .orderByAsc(AiEditTask::getStartedAt)
+                    .last("LIMIT " + POLL_BATCH_SIZE));
+            for (AiEditTask task : running) {
+                pollTask(task);
+            }
+        } finally {
+            // 只释放自己持有的锁，避免误删其他实例的锁。
+            if (token.equals(redisTemplate.opsForValue().get(POLL_LOCK_KEY))) {
+                redisTemplate.delete(POLL_LOCK_KEY);
+            }
+        }
+    }
+
+    @Override
+    public void sweepPendingTasks() {
+        List<AiEditTask> pending = aiEditTaskMapper.selectList(new LambdaQueryWrapper<AiEditTask>()
+                .eq(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name())
+                .lt(AiEditTask::getCreatedAt, LocalDateTime.now().minus(PENDING_SWEEP_DELAY))
+                .orderByAsc(AiEditTask::getCreatedAt)
+                .last("LIMIT " + DISPATCH_BATCH_SIZE));
+        for (AiEditTask task : pending) {
+            // 消息可能丢失，低频扫描直接提交，与消费端抢占互不影响。
+            startTask(task);
+        }
+    }
+
+    /**
+     * 抢占排队任务并提交厂商，同步厂商直接产出结果，异步厂商只记录厂商任务 ID。
+     *
+     * @param task 排队中的任务
+     */
+    private void startTask(AiEditTask task) {
         int rows = aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
-                .eq(AiEditTask::getId, taskId)
+                .eq(AiEditTask::getId, task.getId())
                 .eq(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name())
                 .set(AiEditTask::getStatus, AiEditTaskStatus.RUNNING.name())
                 .set(AiEditTask::getStartedAt, LocalDateTime.now()));
         if (rows == 0) {
             return;
         }
-        publish(taskId);
-
-        long startedAt = System.currentTimeMillis();
         try {
             AiImageEditProvider provider = providers.get(AiEditProvider.valueOf(task.getProvider()));
             ThrowUtils.throwIf(provider == null, ErrorCode.AI_EDIT_PROVIDER_ERROR, "未找到可用的 AI 服务");
-            AiImageEditCommand command = buildCommand(task, request);
-            AiEditSubmitResult submitted = provider.submit(command);
-            if (!submitted.isCompleted()) {
+            AiEditSubmitResult submitted = provider.submit(buildCommand(task));
+            if (submitted.isCompleted()) {
+                finishTask(task, submitted.getResultUrl());
+            } else {
                 aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
-                        .eq(AiEditTask::getId, taskId)
+                        .eq(AiEditTask::getId, task.getId())
+                        .eq(AiEditTask::getStatus, AiEditTaskStatus.RUNNING.name())
                         .set(AiEditTask::getProviderTaskId, submitted.getProviderTaskId()));
             }
-            String resultUrl = submitted.isCompleted()
-                    ? submitted.getResultUrl()
-                    : awaitResult(taskId, provider, submitted.getProviderTaskId());
-            String resultObjectKey = transferResult(task, resultUrl);
-            markSucceeded(taskId, resultObjectKey);
-            log.info("AI edit task succeeded, taskId={}, feature={}, elapsedMs={}",
-                    taskId, task.getFeature(), System.currentTimeMillis() - startedAt);
-        } catch (AiEditCanceledException exception) {
-            log.info("AI edit task canceled while running, taskId={}", taskId);
         } catch (BusinessException exception) {
             log.warn("AI edit task failed, taskId={}, code={}, message={}",
-                    taskId, exception.getErrorCode().getCode(), exception.getMessage());
-            markFailed(taskId, String.valueOf(exception.getErrorCode().getCode()), exception.getMessage());
+                    task.getId(), exception.getErrorCode().getCode(), exception.getMessage());
+            failTask(task.getId(), String.valueOf(exception.getErrorCode().getCode()), exception.getMessage());
         } catch (Exception exception) {
-            log.error("AI edit task failed unexpectedly, taskId={}", taskId, exception);
-            markFailed(taskId, "INTERNAL_ERROR", "AI 改图失败，请稍后重试");
+            log.error("AI edit task failed unexpectedly, taskId={}", task.getId(), exception);
+            failTask(task.getId(), "INTERNAL_ERROR", "AI 改图失败，请稍后重试");
         }
     }
 
     /**
-     * 轮询厂商任务直到成功、失败、取消或超时。
+     * 对进行中的任务做一次厂商轮询，未完成时留到下次调度继续。
+     * 超过任务超时时间仍未结束的任务直接判定失败，避免进程重启或厂商无响应导致点数永久占用。
      *
-     * @param taskId 本地任务 ID，用于读取取消状态
-     * @param provider 厂商实现
-     * @param providerTaskId 厂商任务 ID
-     * @return 结果图地址
+     * @param task 进行中的任务
      */
-    private String awaitResult(Long taskId, AiImageEditProvider provider, String providerTaskId) {
-        long deadline = System.currentTimeMillis() + properties.getTaskTimeout().toMillis();
-        while (System.currentTimeMillis() < deadline) {
-            AiEditTask current = aiEditTaskMapper.selectById(taskId);
-            if (current == null || AiEditTaskStatus.CANCELED.name().equals(current.getStatus())) {
-                throw new AiEditCanceledException();
-            }
-            AiEditPollResult poll = provider.poll(providerTaskId);
+    private void pollTask(AiEditTask task) {
+        // 以开始时间为基准，缺失时回退到创建时间，避免异常数据导致任务永久卡在进行中。
+        LocalDateTime reference = task.getStartedAt() != null ? task.getStartedAt() : task.getCreatedAt();
+        if (reference != null
+                && Duration.between(reference, LocalDateTime.now())
+                .toMillis() > properties.getTaskTimeout().toMillis()) {
+            log.warn("AI edit task timed out, taskId={}", task.getId());
+            failTask(task.getId(), "TIMEOUT", "AI 生成超时，请稍后重试");
+            return;
+        }
+        if (!StringUtils.hasText(task.getProviderTaskId())) {
+            return;
+        }
+        try {
+            AiImageEditProvider provider = providers.get(AiEditProvider.valueOf(task.getProvider()));
+            ThrowUtils.throwIf(provider == null, ErrorCode.AI_EDIT_PROVIDER_ERROR, "未找到可用的 AI 服务");
+            AiEditPollResult poll = provider.poll(task.getProviderTaskId());
             if (poll.getStatus() == AiEditTaskStatus.SUCCEEDED) {
-                return poll.getResultUrl();
-            }
-            if (poll.getStatus() == AiEditTaskStatus.FAILED) {
-                throw new BusinessException(ErrorCode.AI_EDIT_PROVIDER_ERROR,
+                finishTask(task, poll.getResultUrl());
+            } else if (poll.getStatus() == AiEditTaskStatus.FAILED) {
+                failTask(task.getId(), String.valueOf(ErrorCode.AI_EDIT_PROVIDER_ERROR.getCode()),
                         StringUtils.hasText(poll.getErrorMessage()) ? poll.getErrorMessage() : "AI 生成失败");
             }
-            try {
-                Thread.sleep(properties.getPollInterval().toMillis());
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                throw new AiEditCanceledException();
-            }
+        } catch (BusinessException exception) {
+            log.warn("AI edit task poll failed, taskId={}, code={}, message={}",
+                    task.getId(), exception.getErrorCode().getCode(), exception.getMessage());
+            failTask(task.getId(), String.valueOf(exception.getErrorCode().getCode()), exception.getMessage());
+        } catch (Exception exception) {
+            // 网络等瞬时异常不立即终止，交由超时兜底继续重试。
+            log.warn("AI edit task poll error, taskId={}, message={}", task.getId(), exception.getMessage());
         }
-        throw new BusinessException(ErrorCode.AI_EDIT_PROVIDER_ERROR, "AI 生成超时，请稍后重试");
     }
 
     /**
-     * 组装厂商请求参数，扩图比例来自提交时的内存参数。
+     * 转存结果并标记成功，状态条件更新保证多实例下只有一次生效。
+     *
+     * @param task 进行中的任务
+     * @param resultUrl 厂商结果地址
+     */
+    private void finishTask(AiEditTask task, String resultUrl) {
+        String resultObjectKey = transferResult(task, resultUrl);
+        int rows = aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
+                .eq(AiEditTask::getId, task.getId())
+                .eq(AiEditTask::getStatus, AiEditTaskStatus.RUNNING.name())
+                .set(AiEditTask::getStatus, AiEditTaskStatus.SUCCEEDED.name())
+                .set(AiEditTask::getResultObjectKey, resultObjectKey)
+                .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
+        if (rows > 0) {
+            log.info("AI edit task succeeded, taskId={}, feature={}", task.getId(), task.getFeature());
+        }
+    }
+
+    /**
+     * 标记任务失败并在同一事务内返还点数，任一步失败一起回滚，下一次调度重试。
+     *
+     * @param taskId 任务 ID
+     * @param errorCode 错误码
+     * @param errorMessage 失败原因
+     */
+    private void failTask(Long taskId, String errorCode, String errorMessage) {
+        String message = errorMessage != null && errorMessage.length() > 512
+                ? errorMessage.substring(0, 512) : errorMessage;
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                int rows = aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
+                        .eq(AiEditTask::getId, taskId)
+                        .in(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name(), AiEditTaskStatus.RUNNING.name())
+                        .set(AiEditTask::getStatus, AiEditTaskStatus.FAILED.name())
+                        .set(AiEditTask::getErrorCode, errorCode)
+                        .set(AiEditTask::getErrorMessage, message)
+                        .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
+                if (rows > 0) {
+                    refundQuotaForTask(aiEditTaskMapper.selectById(taskId));
+                }
+            });
+        } catch (RuntimeException exception) {
+            // 事务失败时任务仍处于进行中，下一次调度会重新处理并再次尝试返还。
+            log.warn("Failed to mark AI edit task as failed, taskId={}", taskId, exception);
+        }
+    }
+
+    /**
+     * 组装厂商请求参数，扩图参数从任务表读取，不依赖原始请求对象。
      *
      * @param task 已入库的任务
-     * @param request 原始请求
      * @return 厂商请求参数
      */
-    private AiImageEditCommand buildCommand(AiEditTask task, AiEditRequest request) {
+    private AiImageEditCommand buildCommand(AiEditTask task) {
         AiImageEditCommand command = new AiImageEditCommand();
         command.setFeature(AiEditFeature.valueOf(task.getFeature()));
         command.setInputObjectKey(task.getInputObjectKey());
@@ -398,7 +450,7 @@ public class AiEditServiceImpl implements AiEditService {
             command.setMaskImageUrl(cosUtil.getObjectUrl(task.getMaskObjectKey()));
         }
         command.setPrompt(task.getPrompt());
-        applyExpandToCommand(command, request);
+        applyExpandToCommand(command, task);
         return command;
     }
 
@@ -525,71 +577,55 @@ public class AiEditServiceImpl implements AiEditService {
      * @param request 原始请求
      */
     private void validateExpand(AiEditRequest request) {
-        double scale = request.getExpandScale() == null ? 1.25 : request.getExpandScale();
+        double scale = normalizeScale(request);
         ThrowUtils.throwIf(scale < AiEditConstant.MIN_EXPAND_SCALE || scale > AiEditConstant.MAX_EXPAND_SCALE,
                 ErrorCode.VALIDATION_FAILED, "扩图比例需在 1.05 到 2.0 之间");
-        String direction = StringUtils.hasText(request.getExpandDirection())
-                ? request.getExpandDirection().toUpperCase(Locale.ROOT) : DIRECTION_ALL;
+        String direction = normalizeDirection(request);
         ThrowUtils.throwIf(!DIRECTION_ALL.equals(direction) && !DIRECTION_HORIZONTAL.equals(direction)
                         && !DIRECTION_VERTICAL.equals(direction),
                 ErrorCode.VALIDATION_FAILED, "扩图方向无效");
     }
 
     /**
+     * 归一化扩图方向，未指定时默认四周扩展。
+     *
+     * @param request 原始请求
+     * @return 大写的扩图方向
+     */
+    private String normalizeDirection(AiEditRequest request) {
+        return StringUtils.hasText(request.getExpandDirection())
+                ? request.getExpandDirection().toUpperCase(Locale.ROOT) : DIRECTION_ALL;
+    }
+
+    /**
+     * 归一化扩图比例，未指定时使用默认值。
+     *
+     * @param request 原始请求
+     * @return 扩图比例
+     */
+    private double normalizeScale(AiEditRequest request) {
+        return request.getExpandScale() == null ? DEFAULT_EXPAND_SCALE : request.getExpandScale();
+    }
+
+    /**
      * 按扩图方向把比例写入厂商请求，非扩图功能保持四周不扩展。
      *
      * @param command 厂商请求参数
-     * @param request 原始请求
+     * @param task 已入库的任务，携带扩图方向与比例
      */
-    private void applyExpandToCommand(AiImageEditCommand command, AiEditRequest request) {
+    private void applyExpandToCommand(AiImageEditCommand command, AiEditTask task) {
         if (command.getFeature() != AiEditFeature.EXPAND) {
             return;
         }
-        double scale = request.getExpandScale() == null ? 1.25 : request.getExpandScale();
-        String direction = StringUtils.hasText(request.getExpandDirection())
-                ? request.getExpandDirection().toUpperCase(Locale.ROOT) : DIRECTION_ALL;
+        double scale = task.getExpandScale() == null ? DEFAULT_EXPAND_SCALE : task.getExpandScale();
+        String direction = StringUtils.hasText(task.getExpandDirection())
+                ? task.getExpandDirection() : DIRECTION_ALL;
         boolean horizontal = DIRECTION_ALL.equals(direction) || DIRECTION_HORIZONTAL.equals(direction);
         boolean vertical = DIRECTION_ALL.equals(direction) || DIRECTION_VERTICAL.equals(direction);
         command.setLeftScale(horizontal ? scale : 1.0);
         command.setRightScale(horizontal ? scale : 1.0);
         command.setTopScale(vertical ? scale : 1.0);
         command.setBottomScale(vertical ? scale : 1.0);
-    }
-
-    /**
-     * 标记任务成功，仅当任务仍处于进行中时生效。
-     *
-     * @param taskId 任务 ID
-     * @param resultObjectKey 结果对象键
-     */
-    private void markSucceeded(Long taskId, String resultObjectKey) {
-        aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
-                .eq(AiEditTask::getId, taskId)
-                .in(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name(), AiEditTaskStatus.RUNNING.name())
-                .set(AiEditTask::getStatus, AiEditTaskStatus.SUCCEEDED.name())
-                .set(AiEditTask::getResultObjectKey, resultObjectKey)
-                .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
-        publish(taskId);
-    }
-
-    /**
-     * 标记任务失败，已被取消的任务保持取消状态。
-     *
-     * @param taskId 任务 ID
-     * @param errorCode 错误码
-     * @param errorMessage 失败原因
-     */
-    private void markFailed(Long taskId, String errorCode, String errorMessage) {
-        String message = errorMessage != null && errorMessage.length() > 512
-                ? errorMessage.substring(0, 512) : errorMessage;
-        aiEditTaskMapper.update(null, new LambdaUpdateWrapper<AiEditTask>()
-                .eq(AiEditTask::getId, taskId)
-                .in(AiEditTask::getStatus, AiEditTaskStatus.PENDING.name(), AiEditTaskStatus.RUNNING.name())
-                .set(AiEditTask::getStatus, AiEditTaskStatus.FAILED.name())
-                .set(AiEditTask::getErrorCode, errorCode)
-                .set(AiEditTask::getErrorMessage, message)
-                .set(AiEditTask::getFinishedAt, LocalDateTime.now()));
-        publish(taskId);
     }
 
     /**
@@ -758,15 +794,94 @@ public class AiEditServiceImpl implements AiEditService {
     }
 
     /**
-     * 当月第一天的零点，用于月度点数聚合。
+     * 原子扣减本月额度，额度不足时直接抛出业务异常。
      *
-     * @return 月初时间
+     * @param userId 用户 ID
+     * @param period 账期
+     * @param cost 本次消耗点数
      */
-    private LocalDateTime monthStart() {
-        return LocalDate.now().withDayOfMonth(1).atStartOfDay();
+    private void deductQuota(Long userId, String period, int cost) {
+        aiEditQuotaMapper.insertIfAbsent(userId, period);
+        int limit = properties.getVipMonthlyPoints();
+        if (aiEditQuotaMapper.tryDeduct(userId, period, cost, limit) > 0) {
+            return;
+        }
+        Integer used = aiEditQuotaMapper.selectUsedPoints(userId, period);
+        ThrowUtils.throwException(ErrorCode.AI_EDIT_QUOTA_EXCEEDED,
+                "本月 AI 改图额度不足，共 " + limit + " 点，已用 " + (used == null ? 0 : used) + " 点");
     }
 
-    /** 任务在轮询期间被取消时使用的内部控制信号。 */
-    private static class AiEditCanceledException extends RuntimeException {
+    /**
+     * 返还点数，失败时只记录日志；任务保持进行中，由下一次调度重新处理。
+     *
+     * @param userId 用户 ID
+     * @param period 账期
+     * @param cost 返还点数
+     */
+    private void refundQuota(Long userId, String period, int cost) {
+        if (cost <= 0) {
+            return;
+        }
+        if (aiEditQuotaMapper.refund(userId, period, cost) == 0) {
+            log.warn("Failed to refund AI edit points, userId={}, period={}, cost={}", userId, period, cost);
+        }
+    }
+
+    /**
+     * 按任务创建账期返还点数，跨月失败也能退回到任务所属月份。
+     *
+     * @param task 任务记录
+     */
+    private void refundQuotaForTask(AiEditTask task) {
+        if (task == null || task.getPointsCost() == null || task.getPointsCost() <= 0) {
+            return;
+        }
+        LocalDateTime createdAt = task.getCreatedAt() == null ? LocalDateTime.now() : task.getCreatedAt();
+        refundQuota(task.getUserId(), createdAt.format(PERIOD_FORMATTER), task.getPointsCost());
+    }
+
+    /**
+     * 查询当前账期已用点数，没有余额行时视为零。
+     *
+     * @param userId 用户 ID
+     * @return 已用点数
+     */
+    private int usedPointsOf(Long userId) {
+        Integer used = aiEditQuotaMapper.selectUsedPoints(userId, currentPeriod());
+        return used == null ? 0 : used;
+    }
+
+    /**
+     * 当前账期，格式 yyyy-MM。
+     *
+     * @return 账期
+     */
+    private String currentPeriod() {
+        return LocalDate.now().format(PERIOD_FORMATTER);
+    }
+
+    /**
+     * 投递任务分发消息，失败仅记录日志，由低频扫描兜底。
+     *
+     * @param taskId 任务 ID
+     */
+    private void publishDispatchMessage(Long taskId) {
+        try {
+            rabbitTemplate.convertAndSend(AiTaskQueueConfig.AI_TASK_EXCHANGE,
+                    AiTaskQueueConfig.AI_TASK_DISPATCH_ROUTING_KEY, taskId);
+        } catch (Exception exception) {
+            log.warn("Failed to publish AI dispatch message, taskId={}, will be swept later", taskId, exception);
+        }
+    }
+
+    /**
+     * 额度不足时的提示文案，包含总额度与已用点数。
+     *
+     * @param userId 用户 ID
+     * @return 提示文案
+     */
+    private String quotaMessage(Long userId) {
+        return "本月 AI 改图额度不足，共 " + properties.getVipMonthlyPoints()
+                + " 点，已用 " + usedPointsOf(userId) + " 点";
     }
 }

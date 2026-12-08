@@ -60,22 +60,22 @@ public class BatchImageImportServiceImpl implements BatchImageImportService {
     private final TaskExecutor taskExecutor;
 
     /**
-     * 注入抓取器、配置、存储、图片服务与导入游标访问器，并显式指定 Spring Boot 自动配置的任务执行器。
-     * 容器中同时存在 taskScheduler，必须用 @Qualifier 消除歧义。
+     * 注入抓取器、配置、存储、图片服务与导入游标访问器，并显式指定批量导入专用线程池，
+     * 与 AI 改图线程池隔离，避免长任务互相挤占。
      *
      * @param unsplashScraper Unsplash 抓取器
      * @param properties 批量导入配置
      * @param cosManager 图片上传与对象存储业务类
      * @param imageService 图片服务
      * @param imageImportCursorMapper 导入主题游标的数据访问接口
-     * @param taskExecutor 用于异步执行导入任务的应用线程池
+     * @param taskExecutor 批量导入专用线程池
      */
     public BatchImageImportServiceImpl(UnsplashScraper unsplashScraper,
                                        UnsplashImportProperties properties,
                                        CosManager cosManager,
                                        ImageService imageService,
                                        ImageImportCursorMapper imageImportCursorMapper,
-                                       @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor) {
+                                       @Qualifier("imageImportTaskExecutor") TaskExecutor taskExecutor) {
         this.unsplashScraper = unsplashScraper;
         this.properties = properties;
         this.cosManager = cosManager;

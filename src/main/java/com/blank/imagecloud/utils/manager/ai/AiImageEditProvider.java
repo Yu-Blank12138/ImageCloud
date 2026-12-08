@@ -35,4 +35,5 @@ public interface AiImageEditProvider {
      * @return 当前状态与结果
      */
     AiEditPollResult poll(String providerTaskId);
+
 }
