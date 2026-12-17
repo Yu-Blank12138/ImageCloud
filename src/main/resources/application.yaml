@@ -87,6 +87,16 @@ imagecloud:
       access-token-ttl: "${IMAGECLOUD_JWT_ACCESS_TOKEN_TTL:15m}"
       refresh-token-ttl: "${IMAGECLOUD_JWT_REFRESH_TOKEN_TTL:7d}"
       private-key-location: "${IMAGECLOUD_JWT_PRIVATE_KEY_LOCATION:}"
+  payment:
+    # 默认支付渠道，当前仅实现 MOCK，后续接入真实渠道后按需调整。
+    default-channel: "${IMAGECLOUD_PAYMENT_DEFAULT_CHANNEL:MOCK}"
+    # 支付订单有效期，与渠道下单有效期保持一致。
+    order-expire: "${IMAGECLOUD_PAYMENT_ORDER_EXPIRE:30m}"
+    mock:
+      # 模拟支付渠道开关，仅开发联调开启，生产必须关闭。
+      enabled: "${IMAGECLOUD_PAYMENT_MOCK_ENABLED:false}"
+      # 模拟回调 HMAC-SHA256 签名密钥，仅用于本地联调，禁止在日志中输出。
+      notify-secret: "${IMAGECLOUD_PAYMENT_MOCK_NOTIFY_SECRET:}"
   import:
     unsplash:
       # 单次批量导入最多抓取的图片数量。

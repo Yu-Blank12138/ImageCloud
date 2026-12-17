@@ -42,6 +42,7 @@
 - Add an explicit transaction only when the business operation requires multiple statements to succeed or roll back together, row locks to remain held across validation and writes, or a consistent snapshot across queries.
 - A follow-up query after a single write does not by itself require a transaction. Define whether query failure should roll back the write based on the business requirement.
 - Use ordinary queries for pagination by default. Require a shared snapshot for the count and records only when the business contract explicitly needs that consistency.
+- Logical deletion is owned by the `isDelete` field and the MyBatis-Plus global configuration. BaseMapper queries, updates, and deletes append the not-deleted condition automatically, so do not repeat `is_delete = 0` in business code, entities, or wrappers. Custom XML statements are the only place that must filter `is_delete = 0` explicitly, because MyBatis-Plus does not rewrite hand-written SQL; note that reason in the XML comment.
 - When adding or changing a transaction, explain its concrete purpose in a concise Chinese developer-facing comment and keep its scope limited to the database work that requires it.
 
 ## API documentation

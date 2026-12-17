@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.blank.imagecloud.mapper.CouponMapper">
+
+    <!--
+        服务层在同一事务内锁定模板，逐条按原预占时间复核领取窗口，排队期间跨日不影响资格。
+        只累加本批首次成功领取的数量；total_count 为 -1 表示不限量。
+        自定义 SQL 不会被 MyBatis-Plus 自动追加逻辑删除条件，因此这里显式过滤 is_delete。
+    -->
+    <update id="tryClaim">
+        UPDATE coupon
+        SET issued_count = issued_count + #{count}
+        WHERE id = #{couponId}
+          AND is_delete = 0
+          AND status = 'ACTIVE'
+          AND #{count} > 0
+          AND (total_count = -1 OR issued_count + #{count} &lt;= total_count)
+    </update>
+
+    <!-- 领取结果和用户券没有逻辑删除字段，失败结果也必须参与请求去重。 -->
+    <select id="selectClaims" resultType="com.blank.imagecloud.models.entity.CouponClaim">
+        SELECT id, coupon_id, user_id, request_id, requested_at, status, user_coupon_id, fail_reason
+        FROM coupon_claim WHERE coupon_id = #{couponId}
+        <if test="requests != null">
+            AND (user_id, request_id) IN
+            <foreach collection="requests" item="req" open="(" separator="," close=")">
+                (#{req.userId}, #{req.requestId})
+            </foreach>
+        </if>
+    </select>
+
+    <select id="selectClaimNumbers" resultType="com.blank.imagecloud.models.entity.UserCoupon">
+        SELECT user_id, MAX(claim_no) AS claim_no
+        FROM user_coupon WHERE coupon_id = #{couponId} AND user_id IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+            #{userId}
+        </foreach>
+        GROUP BY user_id
+    </select>
+
+    <insert id="insertUserCoupons">
+        INSERT INTO user_coupon (id, coupon_id, user_id, claim_id, claim_no, valid_from, valid_to, claimed_at)
+        VALUES
+        <foreach collection="coupons" item="item" separator=",">
+            (#{item.id}, #{item.couponId}, #{item.userId}, #{item.claimId}, #{item.claimNo},
+             #{item.validFrom}, #{item.validTo}, #{item.claimedAt})
+        </foreach>
+    </insert>
+
+    <insert id="insertClaims">
+        INSERT INTO coupon_claim (id, coupon_id, user_id, request_id, requested_at, status, user_coupon_id, fail_reason)
+        VALUES
+        <foreach collection="claims" item="item" separator=",">
+            (#{item.id}, #{item.couponId}, #{item.userId}, #{item.requestId}, #{item.requestedAt},
+             #{item.status}, #{item.userCouponId}, #{item.failReason})
+        </foreach>
+    </insert>
+
+    <!-- 原子核销：已核销数量不得超过已领取数量，模板停用不影响已领取券的核销；逻辑删除条件同样需显式过滤 -->
+    <update id="tryConsume">
+        UPDATE coupon
+        SET used_count = used_count + 1
+        WHERE id = #{couponId}
+          AND is_delete = 0
+          AND used_count &lt; issued_count
+    </update>
+
+    <!--
+        领券中心的本人已领取数量：按模板分组一次取回整页统计，避免逐条查询。
+        user_coupon 没有逻辑删除字段，因此这里不需要 is_delete 条件；手写 SQL 不会被 MyBatis-Plus
+        自动改写，归属用户与模板范围必须在此显式声明，userId 只能来自登录态。
+    -->
+    <select id="selectUserCouponCounts" resultType="com.blank.imagecloud.models.dto.other.UserCouponCountRow">
+        SELECT coupon_id,
+               COUNT(*) AS claimed_count
+        FROM user_coupon
+        WHERE user_id = #{userId}
+          AND coupon_id IN
+        <foreach collection="couponIds" item="couponId" open="(" separator="," close=")">
+            #{couponId}
+        </foreach>
+        GROUP BY coupon_id
+    </select>
+
+    <!--
+        我的优惠券分页：状态语义在此合成，EXPIRED 同时包含已标记过期和未使用但已过有效期的券。
+        user_coupon 没有逻辑删除字段，因此这里不需要 is_delete 条件；手写 SQL 不会被 MyBatis-Plus
+        自动追加条件，用户归属由 user_id 显式限定，避免查询到他人券。
+    -->
+    <select id="selectMyCoupons" resultType="com.blank.imagecloud.models.entity.UserCoupon">
+        SELECT id, coupon_id, user_id, claim_id, claim_no, status, valid_from, valid_to,
+               claimed_at, used_at, created_at, update_time
+        FROM user_coupon
+        WHERE user_id = #{userId}
+        <if test="status == 'UNUSED'">
+            AND status = 'UNUSED'
+            AND valid_to &gt;= #{today}
+        </if>
+        <if test="status == 'USED'">
+            AND status = 'USED'
+        </if>
+        <if test="status == 'EXPIRED'">
+            AND (status = 'EXPIRED' OR (status = 'UNUSED' AND valid_to &lt; #{today}))
+        </if>
+        ORDER BY id DESC
+    </select>
+</mapper>

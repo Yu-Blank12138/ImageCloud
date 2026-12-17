@@ -239,6 +239,62 @@ CREATE TABLE ai_edit_task (
     CONSTRAINT chk_ai_edit_points CHECK (points_cost >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI 改图任务';
 
+-- 优惠券模板；管理员按批次创建并配置发行量、面额与有效期，用户领取与核销记录另表保存。
+-- 有效期支持固定区间与领取后 N 天两种模式，日期精确到天，含首尾当天。
+-- 优惠形式、适用范围、状态等枚举闭集与字段互斥规则由后端枚举与请求校验承担，表仅保留数值、日期与计数不变量。
+CREATE TABLE coupon (
+    id BIGINT NOT NULL COMMENT '优惠券模板 ID，由应用侧雪花算法生成',
+    code VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '券码或批次编码，管理端展示与检索用，区分大小写',
+    name VARCHAR(32) NOT NULL COMMENT '优惠券名称，展示给用户',
+    description VARCHAR(128) DEFAULT NULL COMMENT '使用说明',
+    coupon_type VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '优惠形式，AMOUNT 满减/立减，DISCOUNT 折扣',
+    discount_amount_cents INT DEFAULT NULL COMMENT '减免金额，单位分，仅 AMOUNT 使用',
+    discount_percent TINYINT DEFAULT NULL COMMENT '折扣百分比，80 表示 8 折，仅 DISCOUNT 使用',
+    max_discount_cents INT DEFAULT NULL COMMENT '折扣封顶减免金额，单位分，为空表示不封顶，仅 DISCOUNT 使用',
+    min_order_cents INT NOT NULL DEFAULT 0 COMMENT '使用门槛金额，单位分，0 表示无门槛',
+    apply_scope VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL DEFAULT 'ALL' COMMENT '适用业务，ALL 通用，CAPACITY_PACK 空间扩容，VIP VIP 会员',
+    total_count INT NOT NULL COMMENT '发行总量，-1 表示不限量',
+    issued_count INT NOT NULL DEFAULT 0 COMMENT '已领取数量，由领取操作原子累加',
+    used_count INT NOT NULL DEFAULT 0 COMMENT '已核销数量，由核销操作原子累加',
+    per_user_limit INT NOT NULL DEFAULT 1 COMMENT '每人限领数量，-1 表示不限制',
+    claim_start_time DATETIME DEFAULT NULL COMMENT '允许领取的起始时间，含该秒，空表示生效后即可领取',
+    claim_end_time DATETIME DEFAULT NULL COMMENT '允许领取的截止时间，含该秒，空表示不另设截止时间',
+    valid_type VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL COMMENT '有效期类型，FIXED 固定区间，RELATIVE 领取后 N 天',
+    valid_from DATE DEFAULT NULL COMMENT '有效期开始日期，含当天，仅 FIXED 使用',
+    valid_to DATE DEFAULT NULL COMMENT '有效期结束日期，含当天，仅 FIXED 使用',
+    valid_days INT DEFAULT NULL COMMENT '领取后有效天数，含领取当天，仅 RELATIVE 使用',
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin
+        NOT NULL DEFAULT 'DRAFT' COMMENT '状态，DRAFT 草稿，ACTIVE 生效，DISABLED 已停用',
+    created_by BIGINT NOT NULL COMMENT '创建管理员用户 ID',
+    is_delete TINYINT NOT NULL DEFAULT 0 COMMENT '逻辑删除，0 未删除，1 已删除',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，由数据库生成，秒精度',
+    edit_time DATETIME DEFAULT (created_at) COMMENT '最近一次编辑时间，初始为创建时间，秒精度',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次变更时间，由 MySQL 自动维护，秒精度',
+
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_coupon_code (code),
+    KEY idx_coupon_status (status, is_delete, valid_to, id),
+    KEY idx_coupon_created (created_at),
+    CONSTRAINT chk_coupon_discount_amount CHECK (discount_amount_cents IS NULL OR discount_amount_cents > 0),
+    CONSTRAINT chk_coupon_discount_percent CHECK (discount_percent IS NULL OR discount_percent BETWEEN 1 AND 99),
+    CONSTRAINT chk_coupon_max_discount CHECK (max_discount_cents IS NULL OR max_discount_cents > 0),
+    CONSTRAINT chk_coupon_min_order CHECK (min_order_cents >= 0),
+    CONSTRAINT chk_coupon_total_count CHECK (total_count >= -1),
+    CONSTRAINT chk_coupon_issued_count CHECK (issued_count >= 0 AND used_count >= 0),
+    CONSTRAINT chk_coupon_total_limit CHECK (total_count < 0 OR issued_count <= total_count),
+    CONSTRAINT chk_coupon_used_limit CHECK (used_count <= issued_count),
+    CONSTRAINT chk_coupon_per_user CHECK (per_user_limit >= -1),
+    CONSTRAINT chk_coupon_claim_window CHECK (claim_start_time IS NULL OR claim_end_time IS NULL OR claim_start_time <= claim_end_time),
+    CONSTRAINT chk_coupon_valid_days CHECK (valid_days IS NULL OR valid_days >= 1),
+    CONSTRAINT chk_coupon_valid_range CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_from <= valid_to),
+    CONSTRAINT chk_coupon_is_delete CHECK (is_delete IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='优惠券模板';
+
 -- AI 改图额度余额；按用户与账期记录已用点数，扣减采用原子条件更新，每日对账修复漂移。
 CREATE TABLE ai_edit_quota (
     user_id BIGINT NOT NULL COMMENT '用户 ID',
@@ -253,3 +309,40 @@ CREATE TABLE ai_edit_quota (
     KEY idx_ai_edit_quota_period (period),
     CONSTRAINT chk_ai_edit_quota_used CHECK (used_points >= 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI 改图额度余额';
+
+-- 领取请求按模板、登录用户和幂等标识去重。失败终态也保留，避免迟到的消息重复发券。
+CREATE TABLE coupon_claim (
+    id BIGINT NOT NULL COMMENT '预占时生成的雪花 ID',
+    request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '客户端本次领取的幂等标识',
+    coupon_id BIGINT NOT NULL COMMENT '优惠券模板 ID',
+    user_id BIGINT NOT NULL COMMENT '领取用户 ID',
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '领取结果，SUCCESS 成功，FAILED 失败',
+    user_coupon_id BIGINT DEFAULT NULL COMMENT '成功时发放的用户券 ID',
+    fail_reason VARCHAR(128) DEFAULT NULL COMMENT '确定失败时的原因',
+    requested_at DATETIME NOT NULL COMMENT '服务端预占时间，判断领取窗口和相对有效期的依据',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '数据库写入时间',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '数据库维护的变更时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_claim_request (coupon_id, user_id, request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='优惠券领取结果';
+
+-- 领取序号在同一模板行锁下分配，领取记录和用户券一一对应。
+CREATE TABLE user_coupon (
+    id BIGINT NOT NULL COMMENT '用户券雪花 ID',
+    coupon_id BIGINT NOT NULL COMMENT '优惠券模板 ID',
+    user_id BIGINT NOT NULL COMMENT '领取用户 ID',
+    claim_id BIGINT NOT NULL COMMENT '领取记录 ID',
+    claim_no INT NOT NULL COMMENT '用户在该模板下的领取序号，从 1 开始',
+    status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'UNUSED' COMMENT 'UNUSED 未使用，USED 已核销，EXPIRED 已过期',
+    valid_from DATE NOT NULL COMMENT '生效日期，含当天',
+    valid_to DATE NOT NULL COMMENT '失效日期，含当天',
+    claimed_at DATETIME NOT NULL COMMENT '服务端接受领取的时间',
+    used_at DATETIME DEFAULT NULL COMMENT '实际核销时间',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '数据库写入时间',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '数据库维护的变更时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_claim_id (claim_id),
+    UNIQUE KEY uk_coupon_user_no (coupon_id, user_id, claim_no),
+    CONSTRAINT chk_user_coupon_claim_no CHECK (claim_no > 0),
+    CONSTRAINT chk_user_coupon_valid_range CHECK (valid_from <= valid_to)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户优惠券实例';

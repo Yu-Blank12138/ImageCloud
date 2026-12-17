@@ -52,7 +52,7 @@ const groups = computed(() => [
   { title: '我的空间', links: [{ name: 'workspace', label: '我的图库', icon: 'collection' }, { name: 'my-favorites', label: '我的收藏', icon: 'bookmark' }, { name: 'my-analytics', label: '数据看板', icon: 'insight' }, { name: 'image-upload', label: '上传图片', icon: 'picture' }] },
   { title: '空间', links: [{ name: 'spaces', label: '我的空间', icon: 'team' }] },
   ...(user.value?.platformRole === 'ADMIN'
-    ? [{ title: '管理', links: [{ name: 'admin-analytics', label: '平台数据', icon: 'insight' }, { name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-spaces', label: '空间管理', icon: 'team' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
+    ? [{ title: '管理', links: [{ name: 'admin-analytics', label: '平台数据', icon: 'insight' }, { name: 'admin-users', label: '用户管理', icon: 'users' }, { name: 'admin-spaces', label: '空间管理', icon: 'team' }, { name: 'admin-coupons', label: '优惠券管理', icon: 'coupon' }, { name: 'admin-images', label: '图片管理', icon: 'picture' }, { name: 'admin-audit', label: '图片审核', icon: 'audit' }] }]
     : []),
 ])
 
@@ -253,6 +253,7 @@ function onProfileResultsScroll(event: Event) {
               <RouterLink class="popover-profile" :to="{ name: 'profile' }">查看个人资料</RouterLink>
             </div>
             <RouterLink class="account-link" :to="{ name: 'account-settings' }">账户设置</RouterLink>
+            <RouterLink class="account-link" :to="{ name: 'coupons' }">优惠券</RouterLink>
             <div class="account-identity">
               <p class="identity-label">身份</p>
               <div class="identity-body">
@@ -863,6 +864,23 @@ function onProfileResultsScroll(event: Event) {
   border-top: 1.5px solid currentColor;
   border-left: 1.5px solid currentColor;
   transform: translateX(-50%) rotate(45deg);
+}
+
+/* 优惠券图标：票券外框加竖向撕裂线，与图片、空间类图标区分。 */
+.coupon {
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  height: 13px;
+  margin-top: 2px;
+}
+
+.coupon::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 6px;
+  border-left: 1.5px dashed currentColor;
 }
 
 /* 数据看板图标：三根递增柱形，与图库、收藏等图片类图标区分。 */
